@@ -12,6 +12,7 @@ import {
   defaultOpenAt,
   formatDday,
   fromDatetimeLocalValue,
+  getSealDatePresets,
   toDatetimeLocalValue,
   validateOpenAt,
 } from '../domain/letter';
@@ -62,7 +63,6 @@ export function openSealDialog(options: SealDialogOptions): void {
   const dateError = h('p', {
     class: 'field-error',
     id: 'seal-open-at-error',
-    role: 'alert',
     hidden: true,
   });
   const ddayHint = h('p', {
@@ -100,13 +100,11 @@ export function openSealDialog(options: SealDialogOptions): void {
   const passwordError = h('p', {
     class: 'field-error',
     id: 'seal-password-error',
-    role: 'alert',
     hidden: true,
   });
   const confirmError = h('p', {
     class: 'field-error',
     id: 'seal-password-confirm-error',
-    role: 'alert',
     hidden: true,
   });
 
@@ -186,6 +184,25 @@ export function openSealDialog(options: SealDialogOptions): void {
     hidden: true,
   });
 
+  const presets = getSealDatePresets(openedAt);
+  const presetButtons = presets.map((preset) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'preset-chip',
+        on: {
+          click: () => {
+            dateInput.value = toDatetimeLocalValue(preset.date);
+            updateDdayHint();
+            clearFieldError(dateError, dateField, dateInput);
+          },
+        },
+      },
+      preset.label,
+    ),
+  );
+
   const cancelButton = h(
     'button',
     {
@@ -214,6 +231,12 @@ export function openSealDialog(options: SealDialogOptions): void {
         h('span', { class: 'field-counter', text: '기본: 내년 같은 날 09:00' }),
       ),
       dateInput,
+      h(
+        'div',
+        { class: 'preset-row', attrs: { role: 'group', 'aria-label': '열람일 빠른 선택' } },
+        h('span', { class: 'preset-label', text: '빠른 선택' }),
+        ...presetButtons,
+      ),
       ddayHint,
       h('p', {
         class: 'field-hint',

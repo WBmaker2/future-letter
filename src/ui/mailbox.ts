@@ -2,31 +2,52 @@ import { navigate } from '../app/router';
 import { subscribe, getState } from '../app/store';
 import {
   applyUpdate,
+  canRequestPersistentStorage,
+  clearCardLabel,
   deleteRecord,
   dismissInstall,
+  exportBundle,
   findDuplicates,
   getAllRecords,
+  importBundleText,
   importRecord,
   promptInstall,
   readAndValidateFile,
+  readBundleFileText,
+  requestPersistentStorage,
+  setCardLabel,
 } from '../app/letter-service';
 import { MESSAGES } from '../data/messages';
+import { formatFileSize } from '../domain/format';
 import {
   formatDateDot,
   formatDateTimeDot,
   formatDday,
   formatKoreanDateTime,
-  formatShortId,
   getLetterStatus,
+  getSealCode,
 } from '../domain/letter';
 import type { LetterRecord, LetterStatus } from '../domain/types';
 import { h, clearNode } from './dom';
 import { svgIcon } from './icons';
 import { openCertificateDialog } from './certificate';
-import { openConfirmDialog, openDuplicateDialog } from './dialog';
+import {
+  openConfirmDialog,
+  openDuplicateDialog,
+  openLabelDialog,
+} from './dialog';
+import { isIosDevice, isStandalonePwa } from './platform';
 import { showToast } from './toast';
 
+type FilterKey = 'all' | LetterStatus;
 type ImportStatusTone = 'info' | 'error';
+
+const FILTER_LABELS: Record<FilterKey, string> = {
+  all: '전체',
+  available: '열 수 있음',
+  sealed: '봉인됨',
+  opened: '읽음',
+};
 
 function statusLabel(status: LetterStatus): string {
   if (status === 'available') return '열 수 있어요';
@@ -89,11 +110,13 @@ function buildHeroArt(): HTMLElement {
 }
 
 export function mountMailbox(root: HTMLElement): () => void {
+  let activeFilter: FilterKey = 'all';
+
   const fileInput = h('input', {
     type: 'file',
     id: 'import-input',
     class: 'file-input',
-    accept: '.fletter,application/json',
+    accept: '.fletter,.fletters,application/json',
     tabIndex: -1,
     attrs: { 'aria-hidden': 'true' },
   });
@@ -112,6 +135,31 @@ export function mountMailbox(root: HTMLElement): () => void {
     id: 'mailbox-count',
     attrs: { 'aria-live': 'polite' },
   });
+  const filterButtons = new Map<FilterKey, HTMLButtonElement>();
+  const filterBar = h(
+    'div',
+    { class: 'filter-bar', attrs: { role: 'group', 'aria-label': '편지 상태로 보기' } },
+    ...(['all', 'available', 'sealed', 'opened'] as FilterKey[]).map((key) => {
+      const button = h(
+        'button',
+        {
+          type: 'button',
+          class: 'filter-chip',
+          dataset: { filter: key },
+          attrs: { 'aria-pressed': key === activeFilter ? 'true' : 'false' },
+          on: {
+            click: () => {
+              activeFilter = key;
+              renderLetters();
+            },
+          },
+        },
+        FILTER_LABELS[key],
+      );
+      filterButtons.set(key, button);
+      return button;
+    }),
+  );
   const grid = h('div', { class: 'letter-grid' });
   const empty = h('div', { class: 'empty-state-wrap' });
 
@@ -140,13 +188,13 @@ export function mountMailbox(root: HTMLElement): () => void {
       }),
       h('p', {
         class: 'import-lede',
-        text: '.fletter 파일을 고르거나 이 영역으로 끌어다 놓으세요. 파일은 이 브라우저 밖으로 나가지 않아요.',
+        text: '.fletter 편지 파일이나 .fletters 우체통 백업 파일을 고르거나 이 영역으로 끌어다 놓으세요. 파일은 이 브라우저 밖으로 나가지 않아요.',
       }),
       h(
         'div',
         { class: 'import-actions' },
         importButton,
-        h('span', { class: 'import-hint', text: '.fletter · 1MB 이하' }),
+        h('span', { class: 'import-hint', text: '.fletter · .fletters · 편지 1MB / 백업 10MB 이하' }),
       ),
       importStatus,
     ),
@@ -155,6 +203,73 @@ export function mountMailbox(root: HTMLElement): () => void {
       { class: 'import-drop', attrs: { 'aria-hidden': 'true' } },
       h('div', { class: 'import-slot' }, svgIcon('mail', 28)),
       h('span', { class: 'import-drop-label', text: '여기에 놓기' }),
+    ),
+  );
+
+  const storagePersistText = h('p', { class: 'storage-line', id: 'storage-persist-text' });
+  const storageMeta = h('p', { class: 'storage-meta', id: 'storage-meta' });
+  const requestPersistButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-ghost btn-small',
+      id: 'request-persist',
+      on: {
+        click: () => {
+          void requestPersistStorage();
+        },
+      },
+    },
+    svgIcon('shield', 16),
+    '영구 보관 요청',
+  );
+  const exportBundleButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-secondary',
+      id: 'export-bundle',
+      on: {
+        click: () => {
+          try {
+            exportBundle();
+            showToast('우체통 백업 파일(.fletters)을 내려받았어요.', 'success');
+          } catch (error) {
+            showToast(
+              error instanceof Error ? error.message : '백업 파일을 만들지 못했어요.',
+              'error',
+            );
+          }
+        },
+      },
+    },
+    svgIcon('download', 18),
+    '우체통 백업(.fletters)',
+  );
+
+  const storagePanel = h(
+    'section',
+    {
+      class: 'storage-panel paper-panel',
+      attrs: { 'aria-labelledby': 'storage-title' },
+    },
+    h(
+      'div',
+      { class: 'storage-copy' },
+      h('p', { class: 'eyebrow', text: '보관 상태' }),
+      h('h2', {
+        class: 'import-title',
+        id: 'storage-title',
+        text: '이 기기의 우체통',
+      }),
+      storagePersistText,
+      storageMeta,
+    ),
+    h(
+      'div',
+      { class: 'storage-actions' },
+      exportBundleButton,
+      requestPersistButton,
     ),
   );
 
@@ -227,9 +342,11 @@ export function mountMailbox(root: HTMLElement): () => void {
         ),
         countEl,
       ),
+      filterBar,
       grid,
       empty,
     ),
+    storagePanel,
     importZone,
     fileInput,
   );
@@ -245,6 +362,42 @@ export function mountMailbox(root: HTMLElement): () => void {
     importStatus.hidden = true;
     importStatus.textContent = '';
     importStatus.classList.remove('is-error');
+  }
+
+  function focusLabelButton(storageKey: string): void {
+    const button = [...grid.querySelectorAll<HTMLButtonElement>('button[data-label-key]')].find(
+      (item) => item.dataset.labelKey === storageKey,
+    );
+    button?.focus({ preventScroll: true });
+  }
+
+  async function handleLabelEdit(
+    record: LetterRecord,
+    currentLabel: string | undefined,
+    trigger: HTMLElement,
+  ): Promise<void> {
+    const result = await openLabelDialog({
+      storageKey: record.storageKey,
+      currentLabel,
+      trigger,
+    });
+    if (result.action === 'cancel') return;
+
+    try {
+      if (result.action === 'delete') {
+        await clearCardLabel(record.storageKey);
+        showToast(MESSAGES.labelCleared, 'success');
+      } else {
+        await setCardLabel(record.storageKey, result.label);
+        showToast(MESSAGES.labelSaved, 'success');
+      }
+      focusLabelButton(record.storageKey);
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : '별명을 저장하지 못했어요.',
+        'error',
+      );
+    }
   }
 
   async function handleDelete(record: LetterRecord, trigger: HTMLElement): Promise<void> {
@@ -267,7 +420,11 @@ export function mountMailbox(root: HTMLElement): () => void {
     }
   }
 
-  function buildCard(record: LetterRecord, now: Date): HTMLElement {
+  function buildCard(
+    record: LetterRecord,
+    now: Date,
+    label: string | undefined,
+  ): HTMLElement {
     const status = getLetterStatus(record, now);
     const openDate = new Date(record.openAt);
     const createdDate = new Date(record.createdAt);
@@ -275,6 +432,12 @@ export function mountMailbox(root: HTMLElement): () => void {
     const isTransient = record.storageKey.startsWith('tmp_');
     const openedAt = record.openedAt ? new Date(record.openedAt) : null;
     const titleId = `card-title-${record.storageKey.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const genericTitle =
+      status === 'available'
+        ? '열 수 있는 편지'
+        : status === 'opened'
+          ? '읽은 편지'
+          : '봉인한 편지';
 
     const openButton = h(
       'button',
@@ -319,6 +482,25 @@ export function mountMailbox(root: HTMLElement): () => void {
       '삭제',
     );
 
+    const editLabelButton = h(
+      'button',
+      {
+        type: 'button',
+        class: 'card-edit-button',
+        dataset: { labelKey: record.storageKey },
+        attrs: {
+          'aria-label': label ? '카드 별명 바꾸기' : '카드에 별명 붙이기',
+          title: label ? '별명 바꾸기' : '별명 붙이기',
+        },
+        on: {
+          click: () => {
+            void handleLabelEdit(record, label, editLabelButton);
+          },
+        },
+      },
+      svgIcon('pen', 15),
+    );
+
     const statusText =
       status === 'opened'
         ? openedAt
@@ -342,7 +524,12 @@ export function mountMailbox(root: HTMLElement): () => void {
           svgIcon(statusIcon(status), 15),
           statusLabel(status),
         ),
-        h('span', { class: 'card-id', text: formatShortId(record.id) }),
+        h(
+          'span',
+          { class: 'card-top-right' },
+          h('span', { class: 'card-id', text: `No. ${getSealCode(record.id)}` }),
+          editLabelButton,
+        ),
       ),
       h('p', {
         class: 'card-source',
@@ -353,14 +540,9 @@ export function mountMailbox(root: HTMLElement): () => void {
             : '파일에서 가져옴',
       }),
       h('h3', {
-        class: 'card-title',
+        class: label ? 'card-title card-title--label' : 'card-title',
         id: titleId,
-        text:
-          status === 'available'
-            ? '열 수 있는 편지'
-            : status === 'opened'
-              ? '읽은 편지'
-              : '봉인한 편지',
+        text: label || genericTitle,
       }),
       h(
         'p',
@@ -382,20 +564,37 @@ export function mountMailbox(root: HTMLElement): () => void {
   function renderLetters(): void {
     const now = new Date();
     const records = getAllRecords();
+    const labels = getState().labels;
     const sorted = sortRecords(records, now);
-    const availableCount = records.filter(
-      (record) => getLetterStatus(record, now) === 'available',
-    ).length;
+    const counts: Record<FilterKey, number> = {
+      all: records.length,
+      available: 0,
+      sealed: 0,
+      opened: 0,
+    };
+    for (const record of records) {
+      counts[getLetterStatus(record, now)] += 1;
+    }
+
+    for (const [key, button] of filterButtons) {
+      button.textContent = `${FILTER_LABELS[key]} ${counts[key]}`;
+      button.setAttribute('aria-pressed', String(key === activeFilter));
+    }
+
+    const filtered =
+      activeFilter === 'all'
+        ? sorted
+        : sorted.filter((record) => getLetterStatus(record, now) === activeFilter);
 
     countEl.textContent =
       records.length === 0
         ? '아직 봉인한 편지가 없어요'
-        : `봉인한 편지 ${records.length}통 · 열 수 있는 편지 ${availableCount}통`;
+        : `봉인한 편지 ${records.length}통 · 열 수 있는 편지 ${counts.available}통`;
 
     clearNode(grid);
     clearNode(empty);
 
-    if (sorted.length === 0) {
+    if (records.length === 0) {
       grid.hidden = true;
       empty.append(
         h(
@@ -422,9 +621,43 @@ export function mountMailbox(root: HTMLElement): () => void {
       return;
     }
 
+    if (filtered.length === 0) {
+      grid.hidden = true;
+      empty.append(
+        h(
+          'div',
+          { class: 'empty-state empty-state--filter' },
+          h(
+            'div',
+            { class: 'empty-art', attrs: { 'aria-hidden': 'true' } },
+            h('div', { class: 'empty-envelope' }, svgIcon('fileText', 38)),
+            h('span', { class: 'empty-tape' }),
+          ),
+          h('h3', { text: '이 상태의 편지가 없어요' }),
+          h('p', { text: '다른 상태를 골라 보거나 새 편지를 써 보세요.' }),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-secondary',
+              on: {
+                click: () => {
+                  activeFilter = 'all';
+                  renderLetters();
+                  filterButtons.get('all')?.focus({ preventScroll: true });
+                },
+              },
+            },
+            '전체 편지 보기',
+          ),
+        ),
+      );
+      return;
+    }
+
     grid.hidden = false;
-    for (const record of sorted) {
-      grid.append(buildCard(record, now));
+    for (const record of filtered) {
+      grid.append(buildCard(record, now, labels[record.storageKey]));
     }
   }
 
@@ -484,7 +717,11 @@ export function mountMailbox(root: HTMLElement): () => void {
       );
     }
 
-    if (state.installAvailable && !state.settings.installDismissed) {
+    if (
+      state.installAvailable &&
+      !state.settings.installDismissed &&
+      !isIosDevice()
+    ) {
       const installButton = h(
         'button',
         {
@@ -526,10 +763,115 @@ export function mountMailbox(root: HTMLElement): () => void {
           h('div', { class: 'banner-actions' }, installButton, dismissButton),
         ),
       );
+    } else if (
+      !state.settings.installDismissed &&
+      isIosDevice() &&
+      !isStandalonePwa()
+    ) {
+      const dismissButton = h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-ghost btn-small',
+          on: { click: () => void dismissInstall() },
+        },
+        '나중에',
+      );
+      banners.append(
+        h(
+          'div',
+          { class: 'notice-banner notice-banner--install' },
+          svgIcon('install', 20),
+          h(
+            'div',
+            { class: 'banner-copy' },
+            h('strong', { text: '아이폰·아이패드에서는 홈 화면에 추가해 보세요' }),
+            h('p', {
+              text: 'Safari의 공유 버튼 → 홈 화면에 추가를 누르면 앱처럼 열 수 있어요. 우체통은 브라우저 저장소에 있으니 .fletter 파일도 꼭 보관해 주세요.',
+            }),
+          ),
+          h('div', { class: 'banner-actions' }, dismissButton),
+        ),
+      );
+    }
+  }
+
+  function renderStoragePanel(): void {
+    const state = getState();
+    if (!state.storageAvailable) {
+      storagePersistText.textContent =
+        '저장소를 사용할 수 없어 편지를 파일로만 보관하고 있어요.';
+    } else if (state.storagePersisted === true) {
+      storagePersistText.textContent =
+        '브라우저가 이 우체통을 영구 보관하도록 허용했어요. 그래도 .fletter 파일을 함께 보관해 주세요.';
+    } else if (state.storagePersisted === false) {
+      storagePersistText.textContent =
+        '브라우저가 저장 공간을 정리하면 우체통이 비워질 수 있어요. .fletter 파일을 꼭 보관해 주세요.';
+    } else {
+      storagePersistText.textContent =
+        '브라우저에 따라 우체통이 정리될 수 있어요. .fletter 파일을 꼭 보관해 주세요.';
+    }
+
+    if (state.storageUsage !== null) {
+      storageMeta.textContent = `앱 사용량 약 ${formatFileSize(state.storageUsage)} · 편지 ${state.records.length}통`;
+    } else {
+      storageMeta.textContent = `편지 ${state.records.length}통 · .fletters 파일로 우체통을 통째로 백업할 수 있어요.`;
+    }
+
+    exportBundleButton.disabled = state.records.length === 0;
+    requestPersistButton.hidden =
+      state.storagePersisted === true ||
+      !state.storageAvailable ||
+      !canRequestPersistentStorage();
+  }
+
+  async function requestPersistStorage(): Promise<void> {
+    const persisted = await requestPersistentStorage();
+    if (persisted === true) {
+      showToast('영구 보관이 허용됐어요. 이 기기의 우체통이 더 안전하게 남아요.', 'success');
+    } else if (persisted === false) {
+      showToast(
+        '브라우저가 영구 보관을 허용하지 않았어요. .fletter 파일로 백업해 주세요.',
+        'info',
+      );
+    } else {
+      showToast('이 브라우저는 영구 보관 요청을 지원하지 않아요.', 'info');
+    }
+  }
+
+  async function handleBundleFile(file: File): Promise<void> {
+    setImportStatus('우체통 백업 파일을 확인하는 중…');
+    try {
+      const text = await readBundleFileText(file);
+      const result = await importBundleText(text);
+      const parts: string[] = [];
+      if (result.imported > 0) {
+        parts.push(`${result.imported}통을 가져왔어요.`);
+      } else {
+        parts.push('새로 가져올 편지가 없어요.');
+      }
+      if (result.skipped > 0) {
+        parts.push(`이미 있어 ${result.skipped}통은 건너뛰었어요.`);
+      }
+      if (result.transient > 0) {
+        parts.push(`그중 ${result.transient}통은 이 세션에만 보관돼요.`);
+      }
+      setImportStatus(parts.join(' '));
+      showToast(parts[0]!, result.imported > 0 ? 'success' : 'info');
+    } catch (error) {
+      setImportStatus(
+        error instanceof Error ? error.message : MESSAGES.importFailed,
+        'error',
+      );
     }
   }
 
   async function handleFile(file: File): Promise<void> {
+    if (file.name.toLowerCase().endsWith('.fletters')) {
+      await handleBundleFile(file);
+      return;
+    }
+
     setImportStatus('파일을 확인하는 중…');
     let sealed;
     try {
@@ -617,6 +959,7 @@ export function mountMailbox(root: HTMLElement): () => void {
 
   const unsubscribe = subscribe(() => {
     renderBanners();
+    renderStoragePanel();
     renderLetters();
   });
 
@@ -634,10 +977,10 @@ export function mountMailbox(root: HTMLElement): () => void {
   document.addEventListener('visibilitychange', onVisibility);
 
   renderBanners();
+  renderStoragePanel();
   renderLetters();
   root.append(view);
 
-  // hero-import 버튼은 view에 붙은 뒤에 찾아서 연결한다.
   const heroImportButton = view.querySelector<HTMLButtonElement>('#hero-import');
   if (heroImportButton) {
     heroImportButton.addEventListener('click', chooseFile);

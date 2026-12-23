@@ -1,14 +1,25 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DB_NAME } from '../../src/domain/constants';
+import {
+  DB_NAME,
+  DB_VERSION,
+  LABELS_STORE,
+  LETTERS_STORE,
+  META_STORE,
+  SETTINGS_STORE,
+} from '../../src/domain/constants';
 import type { LetterRecord, Settings } from '../../src/domain/types';
 import {
   closeDb,
+  deleteLabel,
   deleteLetter,
   findLettersById,
+  getAllLabels,
   getAllLetters,
+  getDeviceKey,
   getLetter,
   getSettings,
+  putLabel,
   putLetter,
   putSettings,
   StorageUnavailableError,
@@ -125,5 +136,80 @@ describe('IndexedDB storage', () => {
     await closeDb();
     vi.stubGlobal('indexedDB', undefined);
     await expect(getAllLetters()).rejects.toBeInstanceOf(StorageUnavailableError);
+  });
+
+  it('카드 별명 암호문을 저장하고 삭제한다', async () => {
+    const record = {
+      storageKey: 'fl_demo',
+      iv: 'AAAAAAAAAAAAAAAA',
+      ciphertext: 'BBBBBBBBBBBBBBBBBBBBBB',
+    };
+    await putLabel(record);
+    expect(await getAllLabels()).toEqual([record]);
+    await putLabel({ ...record, ciphertext: 'CCCCCCCCCCCCCCCCCCCCCC' });
+    expect((await getAllLabels())[0]?.ciphertext).toBe(
+      'CCCCCCCCCCCCCCCCCCCCCC',
+    );
+    await deleteLabel('fl_demo');
+    expect(await getAllLabels()).toEqual([]);
+  });
+
+  it('기기 키를 만들고 IndexedDB에 비추출 키로 보관한다', async () => {
+    const key = await getDeviceKey();
+    expect(key.extractable).toBe(false);
+    expect(key.algorithm).toMatchObject({ name: 'AES-GCM', length: 256 });
+
+    await closeDb();
+    const reopened = await getDeviceKey();
+    expect(reopened.extractable).toBe(false);
+    expect(reopened.usages).toEqual(['encrypt', 'decrypt']);
+  });
+
+  it('v1 데이터베이스를 v2로 올리면서 기존 편지를 보존한다', async () => {
+    await closeDb();
+    const old = record();
+
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        const store = db.createObjectStore(LETTERS_STORE, {
+          keyPath: 'storageKey',
+        });
+        store.createIndex('byId', 'id', { unique: false });
+        db.createObjectStore(SETTINGS_STORE);
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction(LETTERS_STORE, 'readwrite');
+        tx.objectStore(LETTERS_STORE).put(old);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+      request.onerror = () => reject(request.error);
+    });
+
+    expect(await getAllLetters()).toEqual([old]);
+
+    const info = await new Promise<{ version: number; stores: string[] }>(
+      (resolve, reject) => {
+        const request = indexedDB.open(DB_NAME);
+        request.onsuccess = () => {
+          const db = request.result;
+          const stores = [...db.objectStoreNames];
+          const version = db.version;
+          db.close();
+          resolve({ version, stores });
+        };
+        request.onerror = () => reject(request.error);
+      },
+    );
+    expect(info.version).toBe(DB_VERSION);
+    expect(info.stores).toContain(LABELS_STORE);
+    expect(info.stores).toContain(META_STORE);
+    expect(await getAllLabels()).toEqual([]);
   });
 });

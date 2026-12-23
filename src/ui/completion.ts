@@ -1,5 +1,8 @@
 import { navigate } from '../app/router';
-import { downloadSealed } from '../app/letter-service';
+import {
+  downloadCalendarInvite,
+  downloadSealed,
+} from '../app/letter-service';
 import { getState } from '../app/store';
 import { MESSAGES } from '../data/messages';
 import { formatDday, formatKoreanDateTime } from '../domain/letter';
@@ -32,7 +35,7 @@ export function mountCompletion(root: HTMLElement): () => void {
   const renderPreview = (): void => {
     clearNode(certPreview);
     certPreview.append(
-      buildCertificate(last.sealed, last.payload, options),
+      buildCertificate(last.sealed, last.payload, options, last.fingerprint),
     );
   };
   renderPreview();
@@ -76,6 +79,26 @@ export function mountCompletion(root: HTMLElement): () => void {
     '.fletter 다시 내려받기',
   );
 
+  const calendarButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-secondary btn-large',
+      on: {
+        click: () => {
+          try {
+            downloadCalendarInvite(last.sealed);
+            showToast(MESSAGES.calendarDownloaded, 'success');
+          } catch {
+            showToast(MESSAGES.calendarFailed, 'error');
+          }
+        },
+      },
+    },
+    svgIcon('calendar', 18),
+    '열람일 캘린더에 추가',
+  );
+
   const printButton = h(
     'button',
     {
@@ -83,12 +106,36 @@ export function mountCompletion(root: HTMLElement): () => void {
       class: 'btn btn-secondary btn-large',
       on: {
         click: () => {
-          printCertificate(last.sealed, last.payload, options);
+          printCertificate(last.sealed, last.payload, options, last.fingerprint);
         },
       },
     },
     svgIcon('print', 18),
     '인증서 인쇄',
+  );
+
+  const checklist = h(
+    'fieldset',
+    { class: 'backup-checklist' },
+    h('legend', { text: '보관 체크리스트' }),
+    h(
+      'label',
+      { class: 'checkbox-row' },
+      h('input', { type: 'checkbox' }),
+      h('span', { text: '.fletter 파일을 내려받았어요' }),
+    ),
+    h(
+      'label',
+      { class: 'checkbox-row' },
+      h('input', { type: 'checkbox' }),
+      h('span', { text: '비밀번호를 안전한 곳에 적어 두었어요' }),
+    ),
+    h(
+      'label',
+      { class: 'checkbox-row' },
+      h('input', { type: 'checkbox' }),
+      h('span', { text: '열람일을 캘린더에 추가했어요' }),
+    ),
   );
 
   const banners: HTMLElement[] = [];
@@ -202,7 +249,7 @@ export function mountCompletion(root: HTMLElement): () => void {
         h(
           'p',
           { class: 'side-note' },
-          '인증서에는 편지 본문이 들어가지 않아요. 인쇄 대화상자에서 PDF로 저장할 수도 있어요.',
+          '인증서에는 편지 본문이 들어가지 않아요. 파일 지문은 내려받은 .fletter 파일의 SHA-256 앞 16자리예요.',
         ),
       ),
       h(
@@ -222,7 +269,14 @@ export function mountCompletion(root: HTMLElement): () => void {
             }),
           ),
         ),
-        h('div', { class: 'completion-button-stack' }, downloadButton, printButton),
+        checklist,
+        h(
+          'div',
+          { class: 'completion-button-stack' },
+          downloadButton,
+          calendarButton,
+          printButton,
+        ),
         h(
           'a',
           { class: 'btn btn-secondary btn-large', href: '#/mailbox' },

@@ -5,6 +5,7 @@ import {
   MAX_TITLE,
 } from '../../src/domain/constants';
 import {
+  addMonthsClamped,
   addYearsClamped,
   calendarDaysUntil,
   countChars,
@@ -12,6 +13,9 @@ import {
   finalizeSingleLine,
   formatDday,
   fromDatetimeLocalValue,
+  getLetterFileBaseName,
+  getSealCode,
+  getSealDatePresets,
   getLetterStatus,
   limitChars,
   parseLetterPayload,
@@ -75,6 +79,48 @@ describe('날짜 계산', () => {
     expect([result.getFullYear(), result.getMonth(), result.getDate()]).toEqual([
       2029, 1, 28,
     ]);
+  });
+
+  it('6개월·1년·3년 뒤 프리셋을 09:00으로 만든다', () => {
+    const now = new Date(2026, 11, 23, 15, 40, 0, 0);
+    const presets = getSealDatePresets(now);
+    expect(presets.map((preset) => preset.label)).toEqual([
+      '1년 뒤',
+      '6개월 뒤',
+      '3년 뒤',
+    ]);
+    expect(presets[0]!.date.getFullYear()).toBe(2027);
+    expect(presets[1]!.date.getMonth()).toBe(5);
+    expect(presets[1]!.date.getDate()).toBe(23);
+    expect(presets[2]!.date.getFullYear()).toBe(2029);
+    for (const preset of presets) {
+      expect(preset.date.getHours()).toBe(9);
+      expect(preset.date.getMinutes()).toBe(0);
+    }
+  });
+
+  it('월말을 넘어가는 개월 계산을 보정한다', () => {
+    const result = addMonthsClamped(new Date(2026, 7, 31, 9, 0, 0, 0), 6);
+    expect([result.getFullYear(), result.getMonth(), result.getDate()]).toEqual([
+      2027, 1, 28,
+    ]);
+    const leap = addMonthsClamped(new Date(2027, 7, 31, 9, 0, 0, 0), 6);
+    expect([leap.getFullYear(), leap.getMonth(), leap.getDate()]).toEqual([
+      2028, 1, 29,
+    ]);
+  });
+
+  it('봉인 번호와 파일 기본 이름을 만든다', () => {
+    expect(getSealCode('fl_9a7033f7-56ee-40f9-a2ad-cf6c8282357a')).toBe(
+      '82357A',
+    );
+    expect(getSealCode('fl_12345')).toBe('012345');
+    expect(
+      getLetterFileBaseName({
+        id: 'fl_9a7033f7-56ee-40f9-a2ad-cf6c8282357a',
+        openAt: new Date(2027, 11, 23, 9, 0, 0, 0).toISOString(),
+      }),
+    ).toBe('future-letter_2027-12-23_82357A');
   });
 
   it('D-day는 로컬 달력 날짜 차이로 계산한다', () => {

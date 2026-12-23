@@ -1,7 +1,7 @@
 {
   "name": "future-letter",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "미래의 날짜를 정해 편지를 봉인하고, 그날이 되면 비밀번호로 열어보는 로컬 타임캡슐 편지",
   "engines": {

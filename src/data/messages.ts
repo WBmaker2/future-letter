@@ -13,6 +13,11 @@ export const MESSAGES = {
   draftCleared: '초안을 지웠어요.',
   downloadAgain:
     '파일을 다시 내려받았어요. 브라우저의 다운로드 목록을 확인해 주세요.',
+  calendarDownloaded:
+    '열람일을 캘린더 파일(.ics)로 내려받았어요. 캘린더 앱에서 열어 추가할 수 있어요.',
+  calendarFailed: '캘린더 파일을 만들지 못했어요. 잠시 후 다시 시도해 주세요.',
+  labelSaved: '카드 별명을 저장했어요.',
+  labelCleared: '카드 별명을 지웠어요.',
   sealFailed: '봉인하지 못했어요. 잠시 후 다시 시도해 주세요.',
   openFailed: '편지를 열지 못했어요. 잠시 후 다시 시도해 주세요.',
   importFailed: '편지를 가져오지 못했어요. 파일을 확인해 주세요.',

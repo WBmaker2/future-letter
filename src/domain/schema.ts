@@ -20,7 +20,9 @@ export type LetterFileErrorCode =
   | 'INVALID_FIELD'
   | 'INVALID_BASE64'
   | 'TOO_LARGE'
-  | 'INVALID_JSON';
+  | 'INVALID_JSON'
+  | 'NOT_BUNDLE'
+  | 'BUNDLE_TOO_LARGE';
 
 export class LetterFileError extends Error {
   readonly code: LetterFileErrorCode;

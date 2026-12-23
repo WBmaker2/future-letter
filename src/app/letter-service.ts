@@ -1,11 +1,22 @@
-import { DecryptError } from '../crypto/errors';
+import { CryptoUnavailableError, DecryptError } from '../crypto/errors';
+import { getFileFingerprint } from '../crypto/fingerprint';
+import { decryptCardLabel, encryptCardLabel } from '../crypto/label-crypto';
 import { openLetter, sealLetter } from '../crypto/letter-crypto';
 import { MESSAGES } from '../data/messages';
-import { MAX_FILE_BYTES, MAX_RECIPIENT } from '../domain/constants';
+import { parseBundleText, serializeBundle } from '../domain/bundle';
+import { buildOpenEventIcs, getCalendarFileName } from '../domain/calendar';
+import {
+  MAX_BUNDLE_FILE_BYTES,
+  MAX_FILE_BYTES,
+  MAX_LABEL,
+  MAX_RECIPIENT,
+} from '../domain/constants';
 import {
   countChars,
   finalizeSingleLine,
+  formatDateDash,
   formatDateTimeDot,
+  getLetterFileBaseName,
   parseLetterPayload,
 } from '../domain/letter';
 import {
@@ -24,9 +35,13 @@ import type {
 import { isTheme } from '../domain/types';
 import { clearDraft } from '../storage/draft';
 import {
+  deleteLabel,
   deleteLetter,
+  getAllLabels,
   getAllLetters,
+  getDeviceKey,
   getSettings,
+  putLabel,
   putLetter,
   putSettings,
   StorageUnavailableError,
@@ -37,6 +52,13 @@ export interface ImportResult {
   record: LetterRecord;
   persisted: boolean;
   warning: string | null;
+}
+
+export interface BundleImportResult {
+  imported: number;
+  skipped: number;
+  persisted: number;
+  transient: number;
 }
 
 export interface OpenResult {
@@ -111,9 +133,30 @@ function normalizeRecord(raw: unknown): LetterRecord | null {
   };
 }
 
+async function loadLabels(): Promise<Record<string, string>> {
+  const records = await getAllLabels();
+  if (records.length === 0) return {};
+
+  const labels: Record<string, string> = {};
+  try {
+    const key = await getDeviceKey();
+    for (const record of records) {
+      try {
+        labels[record.storageKey] = await decryptCardLabel(key, record);
+      } catch {
+        // 복호화할 수 없는 별명은 조용히 건너뛴다.
+      }
+    }
+  } catch {
+    // 기기 키를 만들 수 없으면 별명 없이 동작한다.
+  }
+  return labels;
+}
+
 export async function initApp(): Promise<void> {
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let records: LetterRecord[] = [];
+  let labels: Record<string, string> = {};
   let storageAvailable = true;
   let storageMessage: string | null = null;
 
@@ -126,6 +169,11 @@ export async function initApp(): Promise<void> {
     records = storedRecords
       .map(normalizeRecord)
       .filter((record): record is LetterRecord => record !== null);
+    try {
+      labels = await loadLabels();
+    } catch {
+      labels = {};
+    }
   } catch {
     storageAvailable = false;
     storageMessage = MESSAGES.storageUnavailable;
@@ -134,11 +182,66 @@ export async function initApp(): Promise<void> {
   setState({
     settings,
     records,
+    labels,
     storageAvailable,
     storageMessage,
     installAvailable:
       Boolean(installPromptEvent) && !settings.installDismissed,
   });
+  void refreshStorageStatus(false);
+}
+
+export async function refreshStorageStatus(
+  requestPersist = false,
+): Promise<void> {
+  let persisted: boolean | null = null;
+  let usage: number | null = null;
+  let quota: number | null = null;
+
+  const storage = typeof navigator !== 'undefined' ? navigator.storage : undefined;
+  if (storage) {
+    try {
+      if (requestPersist && typeof storage.persist === 'function') {
+        persisted = await storage.persist();
+      } else if (typeof storage.persisted === 'function') {
+        persisted = await storage.persisted();
+      }
+    } catch {
+      persisted = null;
+    }
+    try {
+      if (typeof storage.estimate === 'function') {
+        const estimate = await storage.estimate();
+        usage = typeof estimate.usage === 'number' ? estimate.usage : null;
+        quota = typeof estimate.quota === 'number' ? estimate.quota : null;
+      }
+    } catch {
+      usage = null;
+      quota = null;
+    }
+  }
+
+  setState({
+    storagePersisted: persisted,
+    storageUsage: usage,
+    storageQuota: quota,
+  });
+}
+
+export function canRequestPersistentStorage(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.storage?.persist === 'function'
+  );
+}
+
+export async function requestPersistentStorage(): Promise<boolean | null> {
+  if (!canRequestPersistentStorage()) {
+    await refreshStorageStatus(false);
+    return null;
+  }
+  await refreshStorageStatus(true);
+  return getState().storagePersisted;
 }
 
 export async function updateSettings(patch: Partial<Settings>): Promise<void> {
@@ -230,9 +333,20 @@ function downloadBlob(filename: string, content: string | Blob, mime: string): v
 export function downloadSealed(sealed: SealedLetter): void {
   const content = serializeLetterFile(sealed);
   downloadBlob(
-    `future-letter_${sealed.id}.fletter`,
+    `${getLetterFileBaseName(sealed)}.fletter`,
     content,
     'application/json',
+  );
+}
+
+export function downloadCalendarInvite(
+  sealed: Pick<SealedLetter, 'id' | 'openAt'>,
+): void {
+  const content = buildOpenEventIcs(sealed);
+  downloadBlob(
+    getCalendarFileName(sealed),
+    content,
+    'text/calendar;charset=utf-8',
   );
 }
 
@@ -256,6 +370,23 @@ export async function readAndValidateFile(file: File): Promise<SealedLetter> {
   return parseLetterFileText(text);
 }
 
+export async function readBundleFileText(file: File): Promise<string> {
+  if (file.size > MAX_BUNDLE_FILE_BYTES) {
+    throw new LetterFileError(
+      'BUNDLE_TOO_LARGE',
+      '백업 파일이 너무 커요. 10MB 이하의 .fletters 파일만 가져올 수 있어요.',
+    );
+  }
+  try {
+    return await file.text();
+  } catch {
+    throw new LetterFileError(
+      'INVALID_JSON',
+      '백업 파일을 읽지 못했어요. 다시 시도해 주세요.',
+    );
+  }
+}
+
 export async function sealCurrent(
   payload: LetterPayload,
   password: string,
@@ -265,6 +396,13 @@ export async function sealCurrent(
 ): Promise<LastSealed> {
   const normalizedPayload = parseLetterPayload(payload);
   const sealed = await sealLetter(normalizedPayload, password, openAt, now);
+
+  let fingerprint = '';
+  try {
+    fingerprint = await getFileFingerprint(sealed);
+  } catch {
+    fingerprint = '';
+  }
 
   let stored = false;
   let storageWarning: string | null = null;
@@ -282,6 +420,7 @@ export async function sealCurrent(
         await putLetter(record);
         upsertRecord(record);
         stored = true;
+        void refreshStorageStatus(true);
       } catch {
         storageWarning = MESSAGES.storageWarning;
         setState({
@@ -302,6 +441,7 @@ export async function sealCurrent(
   const lastSealed: LastSealed = {
     sealed,
     payload: normalizedPayload,
+    fingerprint,
     stored,
     keepLocal,
     storageWarning,
@@ -356,6 +496,7 @@ export async function importRecord(
       await putLetter(baseRecord);
       upsertRecord(baseRecord);
       clearSessionPayload(storageKey);
+      void refreshStorageStatus(true);
       return { record: baseRecord, persisted: true, warning: null };
     } catch {
       setState({
@@ -420,10 +561,18 @@ export async function deleteRecord(storageKey: string): Promise<void> {
       });
       throw new StorageUnavailableError(MESSAGES.deleteFailed);
     }
+    try {
+      await deleteLabel(storageKey);
+    } catch {
+      // 별명 삭제 실패는 편지 삭제를 막지 않는다.
+    }
   }
 
   removeRecord(storageKey);
   clearSessionPayload(storageKey);
+  const labels = { ...getState().labels };
+  delete labels[storageKey];
+  setState({ labels });
 }
 
 export function exportText(record: LetterRecord, payload: LetterPayload): void {
@@ -444,10 +593,116 @@ export function exportText(record: LetterRecord, payload: LetterPayload): void {
   ].join('\n');
 
   downloadBlob(
-    `future-letter_${record.id}.txt`,
+    `${getLetterFileBaseName(record)}.txt`,
     `\uFEFF${content}`,
     'text/plain;charset=utf-8',
   );
+}
+
+export function exportBundle(): void {
+  const records = getState().records;
+  if (records.length === 0) {
+    throw new Error('백업할 편지가 없어요.');
+  }
+  const content = serializeBundle(
+    records.map((record) => validateLetterFile(record)),
+    new Date(),
+  );
+  downloadBlob(
+    `future-letter-backup_${formatDateDash(new Date())}.fletters`,
+    content,
+    'application/json',
+  );
+}
+
+export async function importBundleText(
+  text: string,
+): Promise<BundleImportResult> {
+  const letters = parseBundleText(text);
+  let imported = 0;
+  let skipped = 0;
+  let persisted = 0;
+  let transient = 0;
+  const seen = new Set<string>();
+
+  for (const sealed of letters) {
+    if (
+      seen.has(sealed.id) ||
+      getState().records.some((record) => record.id === sealed.id)
+    ) {
+      skipped += 1;
+      seen.add(sealed.id);
+      continue;
+    }
+    seen.add(sealed.id);
+    const result = await importRecord(sealed, 'first');
+    imported += 1;
+    if (result.persisted) persisted += 1;
+    else transient += 1;
+  }
+
+  return { imported, skipped, persisted, transient };
+}
+
+export async function setCardLabel(
+  storageKey: string,
+  rawLabel: string,
+): Promise<string> {
+  const record = getRecord(storageKey);
+  if (!record) throw new Error('편지를 찾을 수 없어요.');
+
+  const label = finalizeSingleLine(rawLabel);
+  if (countChars(label) > MAX_LABEL) {
+    throw new Error(`별명은 ${MAX_LABEL}자 이하로 적어 주세요.`);
+  }
+  if (!label) {
+    await clearCardLabel(storageKey);
+    return '';
+  }
+
+  if (isTransientRecord(record)) {
+    setState({ labels: { ...getState().labels, [storageKey]: label } });
+    return label;
+  }
+
+  if (!getState().storageAvailable) {
+    throw new StorageUnavailableError(
+      '별명을 저장하려면 이 브라우저의 저장소가 필요해요. 지금은 파일로만 보관 중이에요.',
+    );
+  }
+
+  try {
+    const key = await getDeviceKey();
+    const encrypted = await encryptCardLabel(key, label);
+    await putLabel({ storageKey, ...encrypted });
+  } catch (error) {
+    if (error instanceof CryptoUnavailableError) throw error;
+    setState({
+      storageAvailable: false,
+      storageMessage: MESSAGES.storageUnavailable,
+    });
+    throw new StorageUnavailableError(
+      '별명을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.',
+    );
+  }
+
+  setState({ labels: { ...getState().labels, [storageKey]: label } });
+  return label;
+}
+
+export async function clearCardLabel(storageKey: string): Promise<void> {
+  if (!storageKey.startsWith('tmp_')) {
+    try {
+      await deleteLabel(storageKey);
+    } catch {
+      throw new StorageUnavailableError(
+        '별명을 지우지 못했어요. 잠시 후 다시 시도해 주세요.',
+      );
+    }
+  }
+  const labels = { ...getState().labels };
+  delete labels[storageKey];
+  setState({ labels });
 }
 
 export function setUpdateAvailable(value: boolean): void {

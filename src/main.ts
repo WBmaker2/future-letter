@@ -10,6 +10,7 @@ import {
   type InstallPromptEvent,
 } from './app/letter-service';
 import { startRouter, type Route } from './app/router';
+import { openAppInfoDialog } from './ui/app-info';
 import { mountCompletion } from './ui/completion';
 import { h } from './ui/dom';
 import { mountLetterView } from './ui/letter-view';
@@ -61,6 +62,15 @@ function setupSkipLink(): void {
   });
 }
 
+function setupFooterInfo(): void {
+  const versionEl = document.getElementById('app-version');
+  if (versionEl) versionEl.textContent = `v${__APP_VERSION__}`;
+  const infoButton = document.getElementById('app-info-button');
+  infoButton?.addEventListener('click', () => {
+    openAppInfoDialog(infoButton);
+  });
+}
+
 function showBootError(): void {
   const main = document.getElementById('main');
   if (!main) return;
@@ -83,6 +93,7 @@ async function boot(): Promise<void> {
   if (!main) return;
 
   setupSkipLink();
+  setupFooterInfo();
   setupInstallPrompt();
   setupPwaUpdates();
 

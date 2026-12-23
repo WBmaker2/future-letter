@@ -65,9 +65,16 @@ export interface Draft {
 export interface LastSealed {
   sealed: SealedLetter;
   payload: LetterPayload;
+  fingerprint: string;
   stored: boolean;
   keepLocal: boolean;
   storageWarning: string | null;
+}
+
+export interface EncryptedLabelRecord {
+  storageKey: string;
+  iv: string;
+  ciphertext: string;
 }
 
 export type PasswordStrengthLevel = 'weak' | 'medium' | 'strong';

@@ -2,8 +2,13 @@ import { h, clearNode } from './dom';
 import { svgIcon } from './icons';
 import { showDialog } from './dialog';
 import { printNode } from './print';
+import { formatFingerprint, getFileFingerprint } from '../crypto/fingerprint';
 import { MESSAGES } from '../data/messages';
-import { formatDateDot, formatDateTimeDot } from '../domain/letter';
+import {
+  formatDateDot,
+  formatDateTimeDot,
+  getSealCode,
+} from '../domain/letter';
 import type { LetterPayload, SealedLetter } from '../domain/types';
 
 export interface CertificateOptions {
@@ -15,6 +20,7 @@ export function buildCertificate(
   sealed: SealedLetter,
   payload: LetterPayload | null,
   options: CertificateOptions,
+  fingerprint?: string | null,
 ): HTMLElement {
   const createdAt = new Date(sealed.createdAt);
   const openAt = new Date(sealed.openAt);
@@ -44,6 +50,15 @@ export function buildCertificate(
     h(
       'div',
       { class: 'cert-row' },
+      h('span', { class: 'cert-label', text: '봉인 번호' }),
+      h('span', {
+        class: 'cert-value cert-mono',
+        text: `No. ${getSealCode(sealed.id)}`,
+      }),
+    ),
+    h(
+      'div',
+      { class: 'cert-row' },
       h('span', { class: 'cert-label', text: '봉인일' }),
       h('span', { class: 'cert-value cert-mono', text: formatDateTimeDot(createdAt) }),
     ),
@@ -53,6 +68,24 @@ export function buildCertificate(
       h('span', { class: 'cert-label', text: '열람일' }),
       h('span', { class: 'cert-value cert-mono', text: formatDateTimeDot(openAt) }),
     ),
+  );
+
+  if (fingerprint) {
+    rows.push(
+      h(
+        'div',
+        { class: 'cert-row' },
+        h('span', { class: 'cert-label', text: '파일 지문' }),
+        h('span', {
+          class: 'cert-value cert-mono',
+          text: formatFingerprint(fingerprint),
+          title: '내려받은 .fletter 파일의 SHA-256 앞 16자리',
+        }),
+      ),
+    );
+  }
+
+  rows.push(
     h(
       'div',
       { class: 'cert-row cert-row--id' },
@@ -106,9 +139,10 @@ export function printCertificate(
   sealed: SealedLetter,
   payload: LetterPayload | null,
   options: CertificateOptions,
+  fingerprint?: string | null,
 ): void {
   printNode(
-    buildCertificate(sealed, payload, options),
+    buildCertificate(sealed, payload, options, fingerprint),
     '미래의 나에게 — 봉인 인증서',
   );
 }
@@ -133,129 +167,140 @@ export function openCertificateDialog(
   payload: LetterPayload | null,
   trigger: HTMLElement | null,
 ): void {
-  const titleId = `cert-dialog-title-${Date.now()}`;
-  const dialog = h('dialog', {
-    class: 'app-dialog cert-dialog',
-    attrs: { 'aria-labelledby': titleId },
-  });
+  void (async () => {
+    let fingerprint: string | null = null;
+    try {
+      fingerprint = await getFileFingerprint(sealed);
+    } catch {
+      fingerprint = null;
+    }
 
-  const options: CertificateOptions = {
-    showRecipient: Boolean(payload),
-    showTitle: Boolean(payload),
-  };
-  const preview = h('div', { class: 'cert-preview' });
-
-  const renderPreview = (): void => {
-    clearNode(preview);
-    preview.append(buildCertificate(sealed, payload, options));
-  };
-  renderPreview();
-
-  const optionRows: HTMLElement[] = [];
-  if (payload) {
-    const recipientToggle = h('input', {
-      type: 'checkbox',
-      id: 'cert-dialog-recipient',
-      checked: options.showRecipient,
-      on: {
-        change: (event) => {
-          options.showRecipient = (event.target as HTMLInputElement).checked;
-          renderPreview();
-        },
-      },
+    const titleId = `cert-dialog-title-${Date.now()}`;
+    const dialog = h('dialog', {
+      class: 'app-dialog cert-dialog',
+      attrs: { 'aria-labelledby': titleId },
     });
-    const titleToggle = h('input', {
-      type: 'checkbox',
-      id: 'cert-dialog-title-option',
-      checked: options.showTitle,
-      on: {
-        change: (event) => {
-          options.showTitle = (event.target as HTMLInputElement).checked;
-          renderPreview();
+
+    const options: CertificateOptions = {
+      showRecipient: Boolean(payload),
+      showTitle: Boolean(payload),
+    };
+    const preview = h('div', { class: 'cert-preview' });
+
+    const renderPreview = (): void => {
+      clearNode(preview);
+      preview.append(
+        buildCertificate(sealed, payload, options, fingerprint),
+      );
+    };
+    renderPreview();
+
+    const optionRows: HTMLElement[] = [];
+    if (payload) {
+      const recipientToggle = h('input', {
+        type: 'checkbox',
+        id: 'cert-dialog-recipient',
+        checked: options.showRecipient,
+        on: {
+          change: (event) => {
+            options.showRecipient = (event.target as HTMLInputElement).checked;
+            renderPreview();
+          },
         },
+      });
+      const titleToggle = h('input', {
+        type: 'checkbox',
+        id: 'cert-dialog-title-option',
+        checked: options.showTitle,
+        on: {
+          change: (event) => {
+            options.showTitle = (event.target as HTMLInputElement).checked;
+            renderPreview();
+          },
+        },
+      });
+      optionRows.push(
+        h(
+          'div',
+          { class: 'cert-options' },
+          h(
+            'label',
+            { class: 'checkbox-row', attrs: { for: 'cert-dialog-recipient' } },
+            recipientToggle,
+            h('span', { text: '받는 사람 표시' }),
+          ),
+          h(
+            'label',
+            { class: 'checkbox-row', attrs: { for: 'cert-dialog-title-option' } },
+            titleToggle,
+            h('span', { text: '제목 표시' }),
+          ),
+        ),
+      );
+    }
+
+    const closeButton = h(
+      'button',
+      {
+        type: 'button',
+        class: 'dialog-close',
+        attrs: { 'aria-label': '닫기' },
+        on: { click: () => dialog.close() },
       },
-    });
-    optionRows.push(
+      svgIcon('x', 20),
+    );
+
+    dialog.append(
       h(
         'div',
-        { class: 'cert-options' },
+        { class: 'dialog-card' },
         h(
-          'label',
-          { class: 'checkbox-row', attrs: { for: 'cert-dialog-recipient' } },
-          recipientToggle,
-          h('span', { text: '받는 사람 표시' }),
+          'div',
+          { class: 'dialog-head' },
+          h(
+            'div',
+            null,
+            h('p', { class: 'eyebrow', text: '인증서' }),
+            h('h2', { class: 'dialog-title', id: titleId, text: '봉인 인증서' }),
+          ),
+          closeButton,
         ),
         h(
-          'label',
-          { class: 'checkbox-row', attrs: { for: 'cert-dialog-title-option' } },
-          titleToggle,
-          h('span', { text: '제목 표시' }),
+          'div',
+          { class: 'dialog-body' },
+          ...optionRows,
+          preview,
+          h(
+            'div',
+            { class: 'dialog-actions' },
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn-secondary',
+                on: { click: () => dialog.close() },
+              },
+              '닫기',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn-primary',
+                on: {
+                  click: () => {
+                    printCertificate(sealed, payload, options, fingerprint);
+                  },
+                },
+              },
+              svgIcon('print', 18),
+              '인쇄하기',
+            ),
+          ),
         ),
       ),
     );
-  }
 
-  const closeButton = h(
-    'button',
-    {
-      type: 'button',
-      class: 'dialog-close',
-      attrs: { 'aria-label': '닫기' },
-      on: { click: () => dialog.close() },
-    },
-    svgIcon('x', 20),
-  );
-
-  dialog.append(
-    h(
-      'div',
-      { class: 'dialog-card' },
-      h(
-        'div',
-        { class: 'dialog-head' },
-        h(
-          'div',
-          null,
-          h('p', { class: 'eyebrow', text: '인증서' }),
-          h('h2', { class: 'dialog-title', id: titleId, text: '봉인 인증서' }),
-        ),
-        closeButton,
-      ),
-      h(
-        'div',
-        { class: 'dialog-body' },
-        ...optionRows,
-        preview,
-        h(
-          'div',
-          { class: 'dialog-actions' },
-          h(
-            'button',
-            {
-              type: 'button',
-              class: 'btn btn-secondary',
-              on: { click: () => dialog.close() },
-            },
-            '닫기',
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              class: 'btn btn-primary',
-              on: {
-                click: () => {
-                  printCertificate(sealed, payload, options);
-                },
-              },
-            },
-            svgIcon('print', 18),
-            '인쇄하기',
-          ),
-        ),
-      ),
-    ),
-  );
-
-  showDialog(dialog, { trigger });
+    showDialog(dialog, { trigger: trigger?.isConnected ? trigger : null });
+  })();
 }

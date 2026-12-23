@@ -11,6 +11,7 @@ import type {
   LetterRecord,
   LetterStatus,
   PayloadFieldErrors,
+  SealedLetter,
   Theme,
 } from './types';
 import { isTheme } from './types';
@@ -68,17 +69,54 @@ export function addYearsClamped(date: Date, years: number): Date {
   return result;
 }
 
-export function defaultOpenAt(now: Date): Date {
-  const base = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
+export function addMonthsClamped(date: Date, months: number): Date {
+  const target = new Date(
+    date.getFullYear(),
+    date.getMonth() + months,
+    1,
+    date.getHours(),
+    date.getMinutes(),
+    date.getSeconds(),
+    date.getMilliseconds(),
+  );
+  const lastDay = new Date(
+    target.getFullYear(),
+    target.getMonth() + 1,
+    0,
+  ).getDate();
+  target.setDate(Math.min(date.getDate(), lastDay));
+  return target;
+}
+
+export function dateAtNine(date: Date): Date {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
     9,
     0,
     0,
     0,
   );
-  return addYearsClamped(base, 1);
+}
+
+export function defaultOpenAt(now: Date): Date {
+  return addYearsClamped(dateAtNine(now), 1);
+}
+
+export interface SealDatePreset {
+  id: '6m' | '1y' | '3y';
+  label: string;
+  date: Date;
+}
+
+export function getSealDatePresets(now: Date): SealDatePreset[] {
+  const base = dateAtNine(now);
+  return [
+    { id: '1y', label: '1년 뒤', date: addYearsClamped(base, 1) },
+    { id: '6m', label: '6개월 뒤', date: addMonthsClamped(base, 6) },
+    { id: '3y', label: '3년 뒤', date: addYearsClamped(base, 3) },
+  ];
 }
 
 export function validateOpenAt(openAt: Date, now: Date): string | null {
@@ -238,6 +276,30 @@ export function formatDateTimeDot(date: Date): string {
 
 export function formatTime(date: Date): string {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export function formatDateDash(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+export function getSealCode(id: string): string {
+  const compact = id
+    .replace(/^fl_/, '')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase();
+  return compact.slice(-6).padStart(6, '0');
+}
+
+export function getLetterFileBaseName(
+  sealed: Pick<SealedLetter, 'id' | 'openAt'>,
+): string {
+  return `future-letter_${formatDateDash(new Date(sealed.openAt))}_${getSealCode(sealed.id)}`;
+}
+
+export function getCalendarFileBaseName(
+  sealed: Pick<SealedLetter, 'id' | 'openAt'>,
+): string {
+  return `future-letter-open_${formatDateDash(new Date(sealed.openAt))}_${getSealCode(sealed.id)}`;
 }
 
 export function formatShortId(id: string): string {

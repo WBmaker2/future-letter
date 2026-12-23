@@ -6,20 +6,24 @@ import { DecryptError } from '../../src/crypto/errors';
 import { DEFAULT_SETTINGS } from '../../src/app/store';
 import {
   clearAllSessionPayloads,
+  clearCardLabel,
   deleteRecord,
   getRecord,
+  importBundleText,
   importRecord,
   initApp,
   openRecord,
   readAndValidateFile,
   sealCurrent,
+  setCardLabel,
 } from '../../src/app/letter-service';
 import { setState, getState } from '../../src/app/store';
+import { serializeBundle } from '../../src/domain/bundle';
 import { DB_NAME, MAX_FILE_BYTES } from '../../src/domain/constants';
-import { serializeLetterFile } from '../../src/domain/schema';
+import { serializeLetterFile, validateLetterFile } from '../../src/domain/schema';
 import type { LetterPayload } from '../../src/domain/types';
 import { clearDraft, loadDraft, saveDraft } from '../../src/storage/draft';
-import { closeDb, getLetter } from '../../src/storage/idb';
+import { closeDb, getAllLabels, getLetter } from '../../src/storage/idb';
 
 const payload: LetterPayload = {
   recipient: '1년 뒤의 나',
@@ -49,8 +53,12 @@ beforeEach(async () => {
   setState({
     records: [],
     settings: { ...DEFAULT_SETTINGS },
+    labels: {},
     storageAvailable: true,
     storageMessage: null,
+    storagePersisted: null,
+    storageUsage: null,
+    storageQuota: null,
     lastSealed: null,
     updateAvailable: false,
     installAvailable: false,
@@ -71,6 +79,7 @@ describe('letter service', () => {
 
     expect(result.stored).toBe(true);
     expect(result.storageWarning).toBeNull();
+    expect(result.fingerprint).toMatch(/^[0-9A-F]{64}$/);
     expect(getState().records).toHaveLength(1);
     expect(loadDraft()).toBeNull();
 
@@ -161,5 +170,88 @@ describe('letter service', () => {
       { type: 'application/json' },
     );
     await expect(readAndValidateFile(tooLarge)).rejects.toThrow('1MB');
+  });
+
+  it('카드 별명을 기기 키로 암호화해 저장하고 다시 불러온다', async () => {
+    const sealed = await sealCurrent(payload, '1234', openAt, true, now);
+    const key = sealed.sealed.id;
+
+    await expect(setCardLabel(key, '  2027 졸업  ')).resolves.toBe('2027 졸업');
+    expect(getState().labels[key]).toBe('2027 졸업');
+
+    const stored = await getAllLabels();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.iv).toBeTruthy();
+    expect(stored[0]?.ciphertext).not.toContain('졸업');
+    expect(JSON.stringify(stored)).not.toContain('2027 졸업');
+
+    // 새로고침 시뮬레이션: 상태를 비우고 저장소에서 다시 읽는다.
+    setState({ records: [], labels: {} });
+    await initApp();
+    expect(getState().records).toHaveLength(1);
+    expect(getState().labels[key]).toBe('2027 졸업');
+
+    await clearCardLabel(key);
+    expect(getState().labels[key]).toBeUndefined();
+    expect(await getAllLabels()).toEqual([]);
+
+    await setCardLabel(key, '다시 붙인 별명');
+    await deleteRecord(key);
+    expect(await getAllLabels()).toEqual([]);
+    expect(getState().labels[key]).toBeUndefined();
+  });
+
+  it('별명 길이를 제한하고 없는 편지에는 붙이지 않는다', async () => {
+    const sealed = await sealCurrent(payload, '1234', openAt, true, now);
+    await expect(
+      setCardLabel(sealed.sealed.id, '가'.repeat(25)),
+    ).rejects.toThrow('24자 이하');
+    await expect(setCardLabel('missing', '별명')).rejects.toThrow('찾을 수 없어요');
+  });
+
+  it('우체통 번들을 다른 우체통으로 가져오고 중복은 건너뛴다', async () => {
+    const first = await sealCurrent(payload, '1234', openAt, true, now);
+    const secondPayload: LetterPayload = {
+      ...payload,
+      title: '두 번째 편지',
+    };
+    const second = await sealCurrent(secondPayload, '5678', openAt, true, now);
+
+    const bundleText = serializeBundle(
+      getState().records.map((item) => validateLetterFile(item)),
+      new Date('2026-12-23T05:00:00.000Z'),
+    );
+    expect(bundleText).not.toContain(payload.body);
+    expect(bundleText).not.toContain('storageKey');
+
+    await resetDatabase();
+    clearAllSessionPayloads();
+    setState({
+      records: [],
+      settings: { ...DEFAULT_SETTINGS },
+      labels: {},
+      storageAvailable: true,
+      storageMessage: null,
+      storagePersisted: null,
+      storageUsage: null,
+      storageQuota: null,
+      lastSealed: null,
+      updateAvailable: false,
+      installAvailable: false,
+    });
+    await initApp();
+
+    const result = await importBundleText(bundleText);
+    expect(result).toEqual({ imported: 2, skipped: 0, persisted: 2, transient: 0 });
+    expect(getState().records).toHaveLength(2);
+
+    const again = await importBundleText(bundleText);
+    expect(again.imported).toBe(0);
+    expect(again.skipped).toBe(2);
+
+    const openedFirst = await openRecord(getRecord(first.sealed.id)!, '1234');
+    expect(openedFirst.payload).toEqual(payload);
+    const openedSecond = await openRecord(getRecord(second.sealed.id)!, '5678');
+    expect(openedSecond.payload).toEqual(secondPayload);
   });
 });

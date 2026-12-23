@@ -14,8 +14,12 @@ export const DEFAULT_SETTINGS: Settings = {
 export interface AppState {
   records: LetterRecord[];
   settings: Settings;
+  labels: Record<string, string>;
   storageAvailable: boolean;
   storageMessage: string | null;
+  storagePersisted: boolean | null;
+  storageUsage: number | null;
+  storageQuota: number | null;
   lastSealed: LastSealed | null;
   updateAvailable: boolean;
   installAvailable: boolean;
@@ -24,8 +28,12 @@ export interface AppState {
 let state: AppState = {
   records: [],
   settings: { ...DEFAULT_SETTINGS },
+  labels: {},
   storageAvailable: true,
   storageMessage: null,
+  storagePersisted: null,
+  storageUsage: null,
+  storageQuota: null,
   lastSealed: null,
   updateAvailable: false,
   installAvailable: false,

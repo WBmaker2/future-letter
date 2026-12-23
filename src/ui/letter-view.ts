@@ -2,6 +2,7 @@ import { navigate } from '../app/router';
 import {
   clearSessionPayload,
   deleteRecord,
+  downloadCalendarInvite,
   exportText,
   getRecord,
   getSessionPayload,
@@ -34,6 +35,7 @@ export function mountLetterView(
   let nextTimer: number | null = null;
   let lastLockTitle = '';
   let opening = false;
+  let largeText = false;
 
   const content = h('div', { class: 'letter-view-content' });
   const live = h('p', {
@@ -163,6 +165,26 @@ export function mountLetterView(
       svgIcon('print', 17),
       '인증서 보기',
     );
+    const calendarButton = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-secondary',
+        on: {
+          click: () => {
+            if (!record) return;
+            try {
+              downloadCalendarInvite(record);
+              showToast(MESSAGES.calendarDownloaded, 'success');
+            } catch {
+              showToast(MESSAGES.calendarFailed, 'error');
+            }
+          },
+        },
+      },
+      svgIcon('calendar', 17),
+      '캘린더에 추가',
+    );
 
     clearNode(content);
     content.append(
@@ -213,6 +235,7 @@ export function mountLetterView(
           'div',
           { class: 'lock-actions' },
           certButton,
+          calendarButton,
           h(
             'a',
             { class: 'btn btn-primary', href: '#/mailbox' },
@@ -419,6 +442,25 @@ export function mountLetterView(
       svgIcon('fileText', 17),
       '텍스트로 내보내기',
     );
+    const textToggleLabel = h('span', { text: '글자 크게' });
+    const textToggle = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-ghost',
+        attrs: { 'aria-pressed': 'false' },
+        on: {
+          click: () => {
+            largeText = !largeText;
+            letterPaper.classList.toggle('is-large-text', largeText);
+            textToggle.setAttribute('aria-pressed', String(largeText));
+            textToggleLabel.textContent = largeText ? '기본 글씨' : '글자 크게';
+          },
+        },
+      },
+      svgIcon('fileText', 17),
+      textToggleLabel,
+    );
     const deleteButton = h(
       'button',
       {
@@ -528,6 +570,7 @@ export function mountLetterView(
         { class: 'read-actions', attrs: { role: 'group', 'aria-label': '편지 후처리' } },
         printButton,
         certButton,
+        textToggle,
         exportButton,
         deleteButton,
         h(

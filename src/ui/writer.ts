@@ -91,7 +91,6 @@ export function mountWriter(root: HTMLElement): () => void {
   const recipientError = h('p', {
     class: 'field-error',
     id: 'recipient-error',
-    role: 'alert',
     hidden: true,
   });
   const recipientHint = h('p', {
@@ -130,7 +129,6 @@ export function mountWriter(root: HTMLElement): () => void {
   const titleError = h('p', {
     class: 'field-error',
     id: 'title-error',
-    role: 'alert',
     hidden: true,
   });
   const titleHint = h('p', {
@@ -169,7 +167,6 @@ export function mountWriter(root: HTMLElement): () => void {
   const bodyError = h('p', {
     class: 'field-error',
     id: 'body-error',
-    role: 'alert',
     hidden: true,
   });
   const bodyHint = h('p', {
