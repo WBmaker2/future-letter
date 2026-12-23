@@ -47,7 +47,7 @@ export function parseBundleText(text: string): SealedLetter[] {
   if (bytes.byteLength > MAX_BUNDLE_FILE_BYTES) {
     throw new LetterFileError(
       'BUNDLE_TOO_LARGE',
-      '백업 파일이 너무 커요. 10MB 이하의 .fletters 파일만 가져올 수 있어요.',
+      '백업 파일이 너무 커요. 20MB 이하의 .fletters 파일만 가져올 수 있어요.',
     );
   }
 

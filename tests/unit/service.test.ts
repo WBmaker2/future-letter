@@ -2,13 +2,15 @@
 import 'fake-indexeddb/auto';
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DecryptError } from '../../src/crypto/errors';
+import { DecryptError, GuardianRequiredError } from '../../src/crypto/errors';
+import { makeAttachmentMeta } from '../../src/crypto/letter-crypto-v2';
 import { DEFAULT_SETTINGS } from '../../src/app/store';
 import {
   clearAllSessionPayloads,
   clearCardLabel,
   deleteRecord,
   getRecord,
+  getSessionAttachments,
   importBundleText,
   importRecord,
   initApp,
@@ -16,14 +18,20 @@ import {
   readAndValidateFile,
   sealCurrent,
   setCardLabel,
+  wipeAllData,
 } from '../../src/app/letter-service';
 import { setState, getState } from '../../src/app/store';
 import { serializeBundle } from '../../src/domain/bundle';
-import { DB_NAME, MAX_FILE_BYTES } from '../../src/domain/constants';
+import { DB_NAME, MAX_V2_FILE_BYTES } from '../../src/domain/constants';
 import { serializeLetterFile, validateLetterFile } from '../../src/domain/schema';
 import type { LetterPayload } from '../../src/domain/types';
 import { clearDraft, loadDraft, saveDraft } from '../../src/storage/draft';
-import { closeDb, getAllLabels, getLetter } from '../../src/storage/idb';
+import {
+  closeDb,
+  getAllLabels,
+  getAllLetters,
+  getLetter,
+} from '../../src/storage/idb';
 
 const payload: LetterPayload = {
   recipient: '1년 뒤의 나',
@@ -165,11 +173,11 @@ describe('letter service', () => {
     await expect(readAndValidateFile(file)).resolves.toEqual(sealed.sealed);
 
     const tooLarge = new File(
-      ['a'.repeat(MAX_FILE_BYTES + 1)],
+      ['a'.repeat(MAX_V2_FILE_BYTES + 1)],
       'too-large.fletter',
       { type: 'application/json' },
     );
-    await expect(readAndValidateFile(tooLarge)).rejects.toThrow('1MB');
+    await expect(readAndValidateFile(tooLarge)).rejects.toThrow('8MB');
   });
 
   it('카드 별명을 기기 키로 암호화해 저장하고 다시 불러온다', async () => {
@@ -253,5 +261,61 @@ describe('letter service', () => {
     expect(openedFirst.payload).toEqual(payload);
     const openedSecond = await openRecord(getRecord(second.sealed.id)!, '5678');
     expect(openedSecond.payload).toEqual(secondPayload);
+  });
+
+  it('복구 코드·보관자 키·첨부를 서비스로 왕복한다', async () => {
+    const attachment = makeAttachmentMeta({
+      kind: 'image',
+      mime: 'image/jpeg',
+      name: '그림.jpg',
+      data: new Uint8Array([1, 2, 3, 4, 5]),
+    });
+    const sealed = await sealCurrent(payload, '1234', openAt, true, now, {
+      recovery: true,
+      guardian: true,
+      attachments: [attachment],
+    });
+    expect(sealed.recoveryCode).toMatch(/^[0-9A-Z-]{24}$/);
+    expect(sealed.guardianCode).toMatch(/^[0-9A-Z-]{24}$/);
+
+    const record = getRecord(sealed.sealed.id)!;
+    await expect(openRecord(record, '1234')).rejects.toBeInstanceOf(
+      GuardianRequiredError,
+    );
+
+    const opened = await openRecord(record, {
+      password: '1234',
+      guardianCode: sealed.guardianCode!,
+    });
+    expect(opened.attachments).toHaveLength(1);
+    expect(opened.attachments[0]?.meta.name).toBe('그림.jpg');
+    expect(Array.from(opened.attachments[0]!.data)).toEqual([1, 2, 3, 4, 5]);
+    expect(opened.payload.attachments?.[0]).toMatchObject({
+      kind: 'image',
+      mime: 'image/jpeg',
+      name: '그림.jpg',
+    });
+    expect(getSessionAttachments(record.storageKey)).toHaveLength(1);
+
+    const byRecovery = await openRecord(record, {
+      recoveryCode: sealed.recoveryCode!,
+      guardianCode: sealed.guardianCode!,
+    });
+    expect(byRecovery.attachments[0]?.meta.name).toBe('그림.jpg');
+  });
+
+  it('이 기기의 데이터를 모두 지우면 우체통·별명·설정·초안이 사라진다', async () => {
+    const sealed = await sealCurrent(payload, '1234', openAt, true, now);
+    await setCardLabel(sealed.sealed.id, '지울 별명');
+    saveDraft({ ...payload, updatedAt: Date.now() });
+
+    await wipeAllData();
+
+    expect(getState().records).toEqual([]);
+    expect(getState().labels).toEqual({});
+    expect(getState().settings).toEqual(DEFAULT_SETTINGS);
+    expect(loadDraft()).toBeNull();
+    expect(await getAllLetters()).toEqual([]);
+    expect(await getAllLabels()).toEqual([]);
   });
 });

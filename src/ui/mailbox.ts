@@ -194,7 +194,7 @@ export function mountMailbox(root: HTMLElement): () => void {
         'div',
         { class: 'import-actions' },
         importButton,
-        h('span', { class: 'import-hint', text: '.fletter · .fletters · 편지 1MB / 백업 10MB 이하' }),
+        h('span', { class: 'import-hint', text: '.fletter · .fletters · 편지 8MB / 백업 20MB 이하' }),
       ),
       importStatus,
     ),
@@ -656,14 +656,53 @@ export function mountMailbox(root: HTMLElement): () => void {
     }
 
     grid.hidden = false;
+    grid.classList.toggle('letter-grid--timeline', activeFilter === 'opened');
     for (const record of filtered) {
       grid.append(buildCard(record, now, labels[record.storageKey]));
     }
   }
 
+  function markAvailable(): void {
+    activeFilter = 'available';
+    renderLetters();
+    filterButtons.get('available')?.focus({ preventScroll: true });
+  }
+
   function renderBanners(): void {
     const state = getState();
     clearNode(banners);
+
+    const availableCount = state.records.filter(
+      (record) => getLetterStatus(record, new Date()) === 'available',
+    ).length;
+    if (availableCount > 0) {
+      banners.append(
+        h(
+          'div',
+          { class: 'notice-banner notice-banner--available' },
+          svgIcon('unlock', 20),
+          h(
+            'div',
+            { class: 'banner-copy' },
+            h('strong', {
+              text: `열람일이 된 편지 ${availableCount}통이 기다리고 있어요`,
+            }),
+            h('p', {
+              text: '오늘 열어 볼 편지만 모아서 보여 드릴게요. 비밀번호는 편지를 열 때 입력해요.',
+            }),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-secondary btn-small',
+              on: { click: markAvailable },
+            },
+            '모아 보기',
+          ),
+        ),
+      );
+    }
 
     if (!state.storageAvailable) {
       const transientCount = state.records.filter((record) =>
@@ -812,10 +851,17 @@ export function mountMailbox(root: HTMLElement): () => void {
         '브라우저에 따라 우체통이 정리될 수 있어요. .fletter 파일을 꼭 보관해 주세요.';
     }
 
+    const lastBackupAt = state.settings.lastBackupAt;
+    const backupLabel = lastBackupAt
+      ? `마지막 백업 ${formatDateTimeDot(new Date(lastBackupAt))}`
+      : '아직 우체통 백업 전';
+    const backupOld =
+      state.records.length > 0 &&
+      (!lastBackupAt || Date.now() - lastBackupAt > 30 * 86_400_000);
     if (state.storageUsage !== null) {
-      storageMeta.textContent = `앱 사용량 약 ${formatFileSize(state.storageUsage)} · 편지 ${state.records.length}통`;
+      storageMeta.textContent = `앱 사용량 약 ${formatFileSize(state.storageUsage)} · 편지 ${state.records.length}통 · ${backupLabel}${backupOld ? ' · 백업이 오래됐어요' : ''}`;
     } else {
-      storageMeta.textContent = `편지 ${state.records.length}통 · .fletters 파일로 우체통을 통째로 백업할 수 있어요.`;
+      storageMeta.textContent = `편지 ${state.records.length}통 · ${backupLabel}${backupOld ? ' · 백업이 오래됐어요' : ''}`;
     }
 
     exportBundleButton.disabled = state.records.length === 0;

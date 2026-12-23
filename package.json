@@ -1,7 +1,7 @@
 {
   "name": "future-letter",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "description": "미래의 날짜를 정해 편지를 봉인하고, 그날이 되면 비밀번호로 열어보는 로컬 타임캡슐 편지",
   "engines": {
@@ -16,13 +16,16 @@
     "test:unit": "vitest run",
     "test:watch": "vitest",
     "check": "npm run typecheck && npm run test:unit && npm run build",
-    "icons": "node scripts/generate-icons.mjs"
+    "icons": "node scripts/generate-icons.mjs",
+    "recover": "node scripts/recover-fletter.mjs",
+    "format-vectors": "node scripts/generate-format-vectors.mjs",
+    "classroom-qr": "node scripts/generate-classroom-qr.mjs"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/node": "^24.0.0",
     "fake-indexeddb": "^6.2.9",
     "happy-dom": "^21.0.4",
+    "qrcode": "^1.5.4",
     "sharp": "^0.35.6",
     "typescript": "^5.9.3",
     "vite": "^8.4.5",

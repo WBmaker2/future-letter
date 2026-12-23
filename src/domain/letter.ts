@@ -1,5 +1,8 @@
 import {
   DEFAULT_THEME,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_NAME,
+  MAX_ATTACHMENTS,
   MAX_BODY,
   MAX_OPEN_YEARS,
   MAX_RECIPIENT,
@@ -7,6 +10,7 @@ import {
   MIN_OPEN_OFFSET_MS,
 } from './constants';
 import type {
+  AttachmentMeta,
   LetterPayload,
   LetterRecord,
   LetterStatus,
@@ -193,6 +197,61 @@ export function getLetterStatus(
   return 'available';
 }
 
+const ATTACHMENT_MIME_BY_KIND: Record<AttachmentMeta['kind'], readonly string[]> = {
+  image: ['image/jpeg'],
+  audio: ['audio/webm', 'audio/ogg', 'audio/mp4'],
+};
+
+export function validateAttachmentMetaList(raw: unknown): AttachmentMeta[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_ATTACHMENTS) {
+    throw new PayloadValidationError('첨부 정보가 올바르지 않아요.');
+  }
+  const ids = new Set<string>();
+  const kinds = new Set<string>();
+  const result: AttachmentMeta[] = [];
+
+  for (const item of raw) {
+    if (!isPlainObject(item)) {
+      throw new PayloadValidationError('첨부 정보가 올바르지 않아요.');
+    }
+    const { id, kind, mime, name, size } = item;
+    if (typeof id !== 'string' || !/^at_[A-Za-z0-9-]{8,64}$/.test(id) || ids.has(id)) {
+      throw new PayloadValidationError('첨부 정보가 올바르지 않아요.');
+    }
+    ids.add(id);
+    if (kind !== 'image' && kind !== 'audio') {
+      throw new PayloadValidationError('첨부 종류가 올바르지 않아요.');
+    }
+    if (kinds.has(kind)) {
+      throw new PayloadValidationError('사진은 한 장, 음성은 한 개까지 첨부할 수 있어요.');
+    }
+    kinds.add(kind);
+    if (typeof mime !== 'string' || !ATTACHMENT_MIME_BY_KIND[kind].includes(mime)) {
+      throw new PayloadValidationError('첨부 파일 형식이 올바르지 않아요.');
+    }
+    if (typeof name !== 'string') {
+      throw new PayloadValidationError('첨부 이름이 올바르지 않아요.');
+    }
+    const safeName = finalizeSingleLine(name);
+    if (!safeName || countChars(safeName) > MAX_ATTACHMENT_NAME) {
+      throw new PayloadValidationError(
+        `첨부 이름은 ${MAX_ATTACHMENT_NAME}자 이하로 적어 주세요.`,
+      );
+    }
+    if (
+      typeof size !== 'number' ||
+      !Number.isInteger(size) ||
+      size <= 0 ||
+      size > MAX_ATTACHMENT_BYTES
+    ) {
+      throw new PayloadValidationError('첨부 파일 크기가 허용 범위를 넘었어요.');
+    }
+    result.push({ id, kind, mime, name: safeName, size });
+  }
+  return result;
+}
+
 export function validatePayloadForSeal(payload: LetterPayload): PayloadFieldErrors {
   const errors: PayloadFieldErrors = {};
   const recipient = finalizeSingleLine(payload.recipient);
@@ -219,6 +278,13 @@ export function validatePayloadForSeal(payload: LetterPayload): PayloadFieldErro
     errors.theme = '편지지 테마를 다시 골라 주세요.';
   }
 
+  try {
+    validateAttachmentMetaList(payload.attachments);
+  } catch (error) {
+    errors.attachments =
+      error instanceof Error ? error.message : '첨부 정보가 올바르지 않아요.';
+  }
+
   return errors;
 }
 
@@ -243,6 +309,8 @@ export function parseLetterPayload(raw: unknown): LetterPayload {
     body: normalizeNfc(raw.body),
     theme: raw.theme,
   };
+  const attachments = validateAttachmentMetaList(raw.attachments);
+  if (attachments.length > 0) payload.attachments = attachments;
 
   const errors = validatePayloadForSeal(payload);
   const firstError = Object.values(errors)[0];

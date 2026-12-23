@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { bytesToBase64 } from '../../src/crypto/base64';
 import {
   MAX_FILE_BYTES,
+  MAX_V2_FILE_BYTES,
   SALT_BYTES,
   IV_BYTES,
   TAG_BYTES,
@@ -12,13 +13,13 @@ import {
   serializeLetterFile,
   validateLetterFile,
 } from '../../src/domain/schema';
-import type { SealedLetter } from '../../src/domain/types';
+import type { SealedLetterV1 } from '../../src/domain/types';
 
 function base64OfLength(length: number, fill = 1): string {
   return bytesToBase64(new Uint8Array(length).fill(fill));
 }
 
-function validSealed(): SealedLetter {
+function validSealed(): SealedLetterV1 {
   return {
     format: 'future-letter',
     version: 1,
@@ -39,6 +40,10 @@ function validSealed(): SealedLetter {
   };
 }
 
+function asV1(value: unknown): SealedLetterV1 {
+  return value as SealedLetterV1;
+}
+
 function expectCode(fn: () => unknown, code: string): void {
   try {
     fn();
@@ -56,7 +61,7 @@ describe('schema validation', () => {
       extra: '버려질 필드',
       kdf: { ...validSealed().kdf, extra: 1 },
     };
-    const result = validateLetterFile(raw);
+    const result = asV1(validateLetterFile(raw));
     expect(result).toEqual(validSealed());
     expect('extra' in result).toBe(false);
     expect('extra' in result.kdf).toBe(false);
@@ -70,11 +75,11 @@ describe('schema validation', () => {
 
   it('새 버전은 다른 필드를 검사하기 전에 새 버전 문구를 낸다', () => {
     expectCode(
-      () => validateLetterFile({ format: 'future-letter', version: 2 }),
+      () => validateLetterFile({ format: 'future-letter', version: 3 }),
       'NEWER_VERSION',
     );
     try {
-      validateLetterFile({ format: 'future-letter', version: 2 });
+      validateLetterFile({ format: 'future-letter', version: 3 });
     } catch (error) {
       expect((error as Error).message).toContain('새 버전');
     }
@@ -127,8 +132,8 @@ describe('schema validation', () => {
       kdf: { ...validSealed().kdf, iterations },
     });
     expectCode(() => validateLetterFile(withIterations(99_999)), 'INVALID_FIELD');
-    expect(validateLetterFile(withIterations(100_000)).kdf.iterations).toBe(100_000);
-    expect(validateLetterFile(withIterations(2_000_000)).kdf.iterations).toBe(2_000_000);
+    expect(asV1(validateLetterFile(withIterations(100_000))).kdf.iterations).toBe(100_000);
+    expect(asV1(validateLetterFile(withIterations(2_000_000))).kdf.iterations).toBe(2_000_000);
     expectCode(
       () => validateLetterFile(withIterations(2_000_001)),
       'INVALID_FIELD',
@@ -168,10 +173,12 @@ describe('schema validation', () => {
       'INVALID_FIELD',
     );
     expect(
-      validateLetterFile({
-        ...validSealed(),
-        ciphertext: base64OfLength(16),
-      }).ciphertext,
+      asV1(
+        validateLetterFile({
+          ...validSealed(),
+          ciphertext: base64OfLength(16),
+        }),
+      ).ciphertext,
     ).toBeTruthy();
   });
 
@@ -190,8 +197,20 @@ describe('schema validation', () => {
     const text = serializeLetterFile(validSealed());
     expect(parseLetterFileText(text)).toEqual(validSealed());
     expectCode(() => parseLetterFileText('{'), 'INVALID_JSON');
+    const oversizedV1 = {
+      ...validSealed(),
+      ciphertext: base64OfLength(800_000),
+    };
+    expectCode(
+      () => parseLetterFileText(JSON.stringify(oversizedV1)),
+      'TOO_LARGE',
+    );
     expectCode(
       () => parseLetterFileText('a'.repeat(MAX_FILE_BYTES + 1)),
+      'INVALID_JSON',
+    );
+    expectCode(
+      () => parseLetterFileText('a'.repeat(MAX_V2_FILE_BYTES + 1)),
       'TOO_LARGE',
     );
   });

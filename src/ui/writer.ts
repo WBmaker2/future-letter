@@ -1,7 +1,7 @@
 import { getState } from '../app/store';
 import { updateSettings } from '../app/letter-service';
 import { MESSAGES } from '../data/messages';
-import { WRITING_PROMPTS } from '../data/prompts';
+import { PROMPT_PACKS, getPromptPack } from '../data/prompts';
 import { THEME_OPTIONS } from '../data/themes';
 import {
   DEFAULT_RECIPIENT,
@@ -43,9 +43,18 @@ function hadRawDraft(): boolean {
 
 export function mountWriter(root: HTMLElement): () => void {
   const settings = getState().settings;
-  const draft: Draft | null = loadDraft();
+  let draft: Draft | null = loadDraft();
   const corruptDraft = hadRawDraft() && draft === null;
   if (corruptDraft) clearDraft();
+  const draftExpired = Boolean(
+    draft &&
+      settings.sharedDeviceMode &&
+      Date.now() - draft.updatedAt > 24 * 60 * 60 * 1000,
+  );
+  if (draftExpired) {
+    clearDraft();
+    draft = null;
+  }
 
   const initialRecipient = draft
     ? draft.recipient
@@ -189,7 +198,7 @@ export function mountWriter(root: HTMLElement): () => void {
   );
 
   const fieldMap: Record<
-    PayloadField,
+    'recipient' | 'title' | 'body' | 'theme',
     { field: HTMLElement; input: HTMLInputElement | HTMLTextAreaElement; error: HTMLElement }
   > = {
     recipient: { field: recipientField, input: recipientInput, error: recipientError },
@@ -198,8 +207,13 @@ export function mountWriter(root: HTMLElement): () => void {
     theme: { field: h('div'), input: recipientInput, error: h('p') },
   };
 
-  const promptChips = WRITING_PROMPTS.map((prompt) =>
-    h(
+  const promptChipsContainer = h('div', {
+    class: 'prompt-chips',
+    id: 'prompt-chips',
+  });
+
+  function promptChip(prompt: { id: string; text: string }): HTMLElement {
+    return h(
       'button',
       {
         type: 'button',
@@ -209,6 +223,30 @@ export function mountWriter(root: HTMLElement): () => void {
       },
       svgIcon('sparkle', 15),
       prompt.text,
+    );
+  }
+
+  function renderPromptChips(packId: string): void {
+    const pack = getPromptPack(packId);
+    clearNode(promptChipsContainer);
+    for (const prompt of pack.prompts) {
+      promptChipsContainer.append(promptChip(prompt));
+    }
+  }
+
+  const promptPackSelect = h(
+    'select',
+    {
+      id: 'prompt-pack',
+      class: 'prompt-pack-select',
+      on: {
+        change: (event) => {
+          renderPromptChips((event.target as HTMLSelectElement).value);
+        },
+      },
+    },
+    ...PROMPT_PACKS.map((pack) =>
+      h('option', { value: pack.id, text: pack.name }),
     ),
   );
 
@@ -328,7 +366,17 @@ export function mountWriter(root: HTMLElement): () => void {
       'fieldset',
       { class: 'prompt-set' },
       h('legend', { class: 'prompt-legend', text: '무슨 이야기를 할까요?' }),
-      h('div', { class: 'prompt-chips' }, ...promptChips),
+      h(
+        'div',
+        { class: 'prompt-pack-row' },
+        h(
+          'label',
+          { class: 'prompt-pack-label', attrs: { for: 'prompt-pack' } },
+          '질문 묶음',
+        ),
+        promptPackSelect,
+      ),
+      promptChipsContainer,
     ),
     bodyField,
     h(
@@ -397,7 +445,10 @@ export function mountWriter(root: HTMLElement): () => void {
     ),
   );
 
-  function setFieldError(field: Exclude<PayloadField, 'theme'>, message: string): void {
+  function setFieldError(
+    field: 'recipient' | 'title' | 'body',
+    message: string,
+  ): void {
     const entry = fieldMap[field];
     entry.field.classList.add('has-error');
     entry.input.setAttribute('aria-invalid', 'true');
@@ -405,7 +456,7 @@ export function mountWriter(root: HTMLElement): () => void {
     entry.error.hidden = false;
   }
 
-  function clearFieldError(field: Exclude<PayloadField, 'theme'>): void {
+  function clearFieldError(field: 'recipient' | 'title' | 'body'): void {
     const entry = fieldMap[field];
     entry.field.classList.remove('has-error');
     entry.input.removeAttribute('aria-invalid');
@@ -491,7 +542,7 @@ export function mountWriter(root: HTMLElement): () => void {
   }
 
   function handleInputChange(
-    field: Exclude<PayloadField, 'theme'>,
+    field: 'recipient' | 'title' | 'body',
     input: HTMLInputElement | HTMLTextAreaElement,
     max: number,
     singleLine: boolean,
@@ -657,6 +708,7 @@ export function mountWriter(root: HTMLElement): () => void {
   };
   window.addEventListener('beforeunload', onBeforeUnload);
 
+  renderPromptChips(PROMPT_PACKS[0]!.id);
   for (const [value, input] of themeInputs) {
     input.checked = value === theme;
   }
@@ -664,6 +716,8 @@ export function mountWriter(root: HTMLElement): () => void {
   updatePreview();
   if (draft) {
     setDraftStatus(MESSAGES.draftRestored, 'idle');
+  } else if (draftExpired) {
+    setDraftStatus('공용 기기 모드라 하루 지난 초안은 지웠어요.', 'idle');
   } else if (corruptDraft) {
     setDraftStatus('저장된 초안을 불러오지 못했어요.', 'error');
   } else {

@@ -1,12 +1,16 @@
 import { navigate } from '../app/router';
 import { sealCurrent } from '../app/letter-service';
+import { makeAttachmentMeta } from '../crypto/letter-crypto-v2';
 import { MESSAGES } from '../data/messages';
 import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_AUDIO_SECONDS,
   MAX_OPEN_YEARS,
   MAX_PASSWORD,
   MIN_OPEN_OFFSET_MS,
   MIN_PASSWORD,
 } from '../domain/constants';
+import { formatFileSize } from '../domain/format';
 import {
   addYearsClamped,
   defaultOpenAt,
@@ -21,10 +25,16 @@ import {
   validatePasswordPair,
   validatePasswordValue,
 } from '../domain/password';
-import type { LetterPayload } from '../domain/types';
+import type { AttachmentInput, LetterPayload } from '../domain/types';
 import { h, clearNode } from './dom';
 import { showDialog } from './dialog';
 import { svgIcon } from './icons';
+import {
+  isAudioRecordingAvailable,
+  pickAudioMime,
+  preparePhotoAttachment,
+  type AudioMimeChoice,
+} from './media';
 
 export interface SealDialogOptions {
   payload: LetterPayload;
@@ -36,6 +46,22 @@ export function openSealDialog(options: SealDialogOptions): void {
   const openedAt = new Date();
   const initialOpenAt = defaultOpenAt(openedAt);
   let sealing = false;
+  let mediaBusy = false;
+  let recording = false;
+
+  let photoAttachment: AttachmentInput | null = null;
+  let audioAttachment: AttachmentInput | null = null;
+  const previewUrls: string[] = [];
+
+  let mediaRecorder: MediaRecorder | null = null;
+  let recordingStream: MediaStream | null = null;
+  let recordingTimer: number | null = null;
+  let recordingLimitTimer: number | null = null;
+  let recordingChunks: Blob[] = [];
+  let recordingStartedAt = 0;
+  let recordingMime: AudioMimeChoice | null = null;
+
+  const audioSupported = isAudioRecordingAvailable();
 
   const errorSummary = h('div', {
     class: 'error-summary',
@@ -163,6 +189,85 @@ export function openSealDialog(options: SealDialogOptions): void {
     id: 'seal-keep-local',
     checked: true,
   });
+  const recoveryInput = h('input', {
+    type: 'checkbox',
+    id: 'seal-recovery',
+    checked: true,
+  });
+  const guardianInput = h('input', {
+    type: 'checkbox',
+    id: 'seal-guardian',
+  });
+
+  const photoInput = h('input', {
+    type: 'file',
+    id: 'seal-photo-input',
+    name: 'photo',
+    class: 'file-input',
+    accept: 'image/*',
+    tabIndex: -1,
+    attrs: { 'aria-hidden': 'true' },
+  });
+  const photoPickButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-secondary btn-small',
+      on: { click: () => photoInput.click() },
+    },
+    svgIcon('upload', 16),
+    '사진 고르기',
+  );
+  const audioRecordButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-secondary btn-small',
+      on: { click: () => void toggleRecording() },
+    },
+    svgIcon('sparkle', 16),
+    h('span', { text: '음성 녹음' }),
+  );
+  const audioLabel = audioRecordButton.querySelector('span')!;
+  const audioStatus = h('p', {
+    class: 'field-hint recording-status',
+    attrs: { 'aria-live': 'off' },
+    text: audioSupported
+      ? `음성은 ${MAX_AUDIO_SECONDS}초까지 녹음할 수 있어요.`
+      : '이 브라우저에서는 음성 녹음을 사용할 수 없어요.',
+  });
+  const attachmentList = h('div', { class: 'attachment-list' });
+  const attachmentError = h('p', {
+    class: 'field-error',
+    id: 'seal-attachment-error',
+    role: 'alert',
+    hidden: true,
+  });
+
+  const attachmentPanel = h(
+    'div',
+    { class: 'attachment-panel', attrs: { 'aria-label': '편지 첨부' } },
+    h(
+      'div',
+      { class: 'field-label-row' },
+      h('span', { class: 'field-label', text: '사진·음성 첨부 (선택)' }),
+      h('span', { class: 'field-counter', text: '사진 1장 · 음성 30초' }),
+    ),
+    h(
+      'div',
+      { class: 'attachment-actions' },
+      photoPickButton,
+      audioRecordButton,
+    ),
+    h('p', {
+      class: 'field-hint',
+      text: '사진은 1,280px 이하 JPEG로 줄이고 위치·촬영 정보를 지운 뒤 암호화해요. 첨부 파일도 서버로 전송되지 않아요.',
+    }),
+    audioStatus,
+    attachmentList,
+    attachmentError,
+    photoInput,
+  );
 
   const submitLabel = h('span', { text: '봉인하기' });
   const submitButton = h(
@@ -289,6 +394,7 @@ export function openSealDialog(options: SealDialogOptions): void {
       strengthBar,
       strengthText,
     ),
+    attachmentPanel,
     h(
       'div',
       { class: 'seal-notice' },
@@ -316,6 +422,34 @@ export function openSealDialog(options: SealDialogOptions): void {
         { class: 'checkbox-row', attrs: { for: 'seal-keep-local' } },
         keepLocalInput,
         h('span', { text: '이 기기 우체통에도 보관하기' }),
+      ),
+      h(
+        'label',
+        { class: 'checkbox-row checkbox-row--option', attrs: { for: 'seal-recovery' } },
+        recoveryInput,
+        h(
+          'span',
+          null,
+          '복구 코드 만들기 ',
+          h('span', {
+            class: 'checkbox-hint',
+            text: '(권장 · 비밀번호를 잊었을 때 사용, 완료 화면에서 한 번만 보여요)',
+          }),
+        ),
+      ),
+      h(
+        'label',
+        { class: 'checkbox-row checkbox-row--option', attrs: { for: 'seal-guardian' } },
+        guardianInput,
+        h(
+          'span',
+          null,
+          '보관자 키 함께 쓰기 ',
+          h('span', {
+            class: 'checkbox-hint',
+            text: '(선택 · 교사·부모 등 보관자의 키가 있어야 열 수 있어요)',
+          }),
+        ),
       ),
     ),
     busyText,
@@ -363,7 +497,7 @@ export function openSealDialog(options: SealDialogOptions): void {
           h('p', {
             class: 'dialog-subtitle',
             id: descId,
-            text: '열람일과 비밀번호를 정하면 편지를 암호화해 봉인해요.',
+            text: '열람일과 비밀번호를 정하면 편지와 첨부를 암호화해 봉인해요.',
           }),
         ),
         closeButton,
@@ -371,6 +505,10 @@ export function openSealDialog(options: SealDialogOptions): void {
       h('div', { class: 'dialog-body' }, form),
     ),
   );
+
+  const dateField = dateInput.closest<HTMLElement>('.field')!;
+  const passwordField = passwordInput.closest<HTMLElement>('.field')!;
+  const confirmField = confirmInput.closest<HTMLElement>('.field')!;
 
   function updateDdayHint(): void {
     const date = fromDatetimeLocalValue(dateInput.value);
@@ -418,10 +556,6 @@ export function openSealDialog(options: SealDialogOptions): void {
     errorEl.hidden = true;
   }
 
-  const dateField = dateInput.closest<HTMLElement>('.field')!;
-  const passwordField = passwordInput.closest<HTMLElement>('.field')!;
-  const confirmField = confirmInput.closest<HTMLElement>('.field')!;
-
   function clearErrors(): void {
     clearFieldError(dateError, dateField, dateInput);
     clearFieldError(passwordError, passwordField, passwordInput);
@@ -453,6 +587,281 @@ export function openSealDialog(options: SealDialogOptions): void {
       control.disabled = disabled;
     }
     closeButton.disabled = disabled;
+    if (!disabled) syncMediaButtons();
+  }
+
+  function setAttachmentError(message: string): void {
+    attachmentError.textContent = message;
+    attachmentError.hidden = !message;
+  }
+
+  function clearPreviewUrls(): void {
+    for (const url of previewUrls.splice(0)) {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function syncMediaButtons(): void {
+    photoPickButton.disabled = sealing || mediaBusy || recording;
+    audioRecordButton.disabled =
+      sealing || !audioSupported || (mediaBusy && !recording);
+    audioRecordButton.classList.toggle('is-recording', recording);
+    audioRecordButton.classList.toggle('btn-danger', recording);
+    audioRecordButton.classList.toggle('btn-secondary', !recording);
+  }
+
+  function makePreviewUrl(attachment: AttachmentInput): string {
+    const url = URL.createObjectURL(
+      new Blob([attachment.data as unknown as BlobPart], {
+        type: attachment.mime,
+      }),
+    );
+    previewUrls.push(url);
+    return url;
+  }
+
+  function renderAttachments(): void {
+    clearPreviewUrls();
+    clearNode(attachmentList);
+    const items: AttachmentInput[] = [];
+    if (photoAttachment) items.push(photoAttachment);
+    if (audioAttachment) items.push(audioAttachment);
+
+    for (const attachment of items) {
+      const isImage = attachment.kind === 'image';
+      const removeButton = h(
+        'button',
+        {
+          type: 'button',
+          class: 'attachment-remove',
+          attrs: {
+            'aria-label': `${isImage ? '사진' : '음성'} 첨부 빼기`,
+            title: '첨부 빼기',
+          },
+          on: {
+            click: () => {
+              if (sealing) return;
+              if (isImage) photoAttachment = null;
+              else audioAttachment = null;
+              setAttachmentError('');
+              renderAttachments();
+              syncMediaButtons();
+            },
+          },
+        },
+        svgIcon('x', 16),
+      );
+      const preview = isImage
+        ? h('img', {
+            class: 'attachment-thumb',
+            src: makePreviewUrl(attachment),
+            alt: `${attachment.name} 미리보기`,
+          })
+        : h('audio', {
+            class: 'attachment-audio',
+            attrs: { controls: '', preload: 'metadata' },
+            src: makePreviewUrl(attachment),
+          });
+      attachmentList.append(
+        h(
+          'div',
+          { class: 'attachment-item' },
+          preview,
+          h(
+            'div',
+            { class: 'attachment-info' },
+            h('strong', { text: attachment.name }),
+            h('span', {
+              text: `${isImage ? '사진' : '음성'} · ${formatFileSize(attachment.size)} · 암호화해서 함께 봉인해요`,
+            }),
+          ),
+          removeButton,
+        ),
+      );
+    }
+  }
+
+  function stopStream(): void {
+    if (recordingStream) {
+      for (const track of recordingStream.getTracks()) track.stop();
+      recordingStream = null;
+    }
+  }
+
+  function clearRecordingTimers(): void {
+    if (recordingTimer !== null) {
+      window.clearInterval(recordingTimer);
+      recordingTimer = null;
+    }
+    if (recordingLimitTimer !== null) {
+      window.clearTimeout(recordingLimitTimer);
+      recordingLimitTimer = null;
+    }
+  }
+
+  function updateRecordingUi(): void {
+    audioRecordButton.classList.toggle('is-recording', recording);
+    audioRecordButton.classList.toggle('btn-danger', recording);
+    audioRecordButton.classList.toggle('btn-secondary', !recording);
+    if (recording) {
+      const seconds = Math.min(
+        MAX_AUDIO_SECONDS,
+        Math.max(0, (Date.now() - recordingStartedAt) / 1000),
+      );
+      audioLabel.textContent = '녹음 중지';
+      audioStatus.textContent = `녹음 중… ${seconds.toFixed(1)}초 / ${MAX_AUDIO_SECONDS}초`;
+    } else {
+      audioLabel.textContent = audioAttachment ? '다시 녹음' : '음성 녹음';
+      audioStatus.textContent = audioSupported
+        ? `음성은 ${MAX_AUDIO_SECONDS}초까지 녹음할 수 있어요.`
+        : '이 브라우저에서는 음성 녹음을 사용할 수 없어요.';
+    }
+    syncMediaButtons();
+  }
+
+  async function finishRecording(save: boolean): Promise<void> {
+    clearRecordingTimers();
+    stopStream();
+    mediaRecorder = null;
+    const chunks = recordingChunks;
+    const mimeChoice = recordingMime;
+    recordingChunks = [];
+    recordingMime = null;
+    recordingStartedAt = 0;
+    recording = false;
+
+    if (save && mimeChoice && chunks.length > 0) {
+      const blob = new Blob(chunks, { type: mimeChoice.storedMime });
+      if (blob.size === 0) {
+        setAttachmentError('녹음된 소리가 없어요. 다시 시도해 주세요.');
+      } else if (blob.size > MAX_ATTACHMENT_BYTES) {
+        setAttachmentError('음성이 2MB를 넘어요. 30초 이내로 다시 녹음해 주세요.');
+      } else {
+        try {
+          const data = new Uint8Array(await blob.arrayBuffer());
+          audioAttachment = makeAttachmentMeta({
+            kind: 'audio',
+            mime: mimeChoice.storedMime,
+            name: `음성 편지.${mimeChoice.extension}`,
+            data,
+          });
+          setAttachmentError('');
+          renderAttachments();
+        } catch {
+          setAttachmentError('녹음한 음성을 저장하지 못했어요. 다시 시도해 주세요.');
+        }
+      }
+    }
+
+    mediaBusy = false;
+    updateRecordingUi();
+  }
+
+  function stopRecording(): void {
+    if (!recording || !mediaRecorder) return;
+    if (mediaRecorder.state !== 'inactive') {
+      mediaRecorder.stop();
+    }
+    recording = false;
+    mediaBusy = true;
+    updateRecordingUi();
+  }
+
+  async function startRecording(): Promise<void> {
+    if (recording || mediaBusy || sealing) return;
+    const mimeChoice = pickAudioMime();
+    if (!mimeChoice) {
+      setAttachmentError('이 브라우저에서는 음성 녹음을 사용할 수 없어요.');
+      return;
+    }
+    setAttachmentError('');
+    mediaBusy = true;
+    syncMediaButtons();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordingStream = stream;
+      const recorder = new MediaRecorder(stream, {
+        mimeType: mimeChoice.recorderMime,
+      });
+      mediaRecorder = recorder;
+      recordingMime = mimeChoice;
+      recordingChunks = [];
+      recordingStartedAt = Date.now();
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) recordingChunks.push(event.data);
+      };
+      recorder.onerror = () => {
+        setAttachmentError('녹음 중 문제가 생겼어요. 다시 시도해 주세요.');
+        void finishRecording(false);
+      };
+      recorder.onstop = () => {
+        void finishRecording(true);
+      };
+      recorder.start();
+      recording = true;
+      mediaBusy = false;
+      updateRecordingUi();
+      recordingTimer = window.setInterval(updateRecordingUi, 200);
+      recordingLimitTimer = window.setTimeout(
+        () => stopRecording(),
+        MAX_AUDIO_SECONDS * 1000,
+      );
+    } catch {
+      mediaBusy = false;
+      recording = false;
+      stopStream();
+      setAttachmentError(
+        '마이크 권한을 허용해 주세요. 권한이 없으면 음성 첨부 없이도 봉인할 수 있어요.',
+      );
+      updateRecordingUi();
+    }
+  }
+
+  async function toggleRecording(): Promise<void> {
+    if (recording) stopRecording();
+    else await startRecording();
+  }
+
+  photoInput.addEventListener('change', () => {
+    const file = photoInput.files?.[0];
+    photoInput.value = '';
+    if (!file || sealing || recording || mediaBusy) return;
+    mediaBusy = true;
+    setAttachmentError('');
+    syncMediaButtons();
+    void preparePhotoAttachment(file)
+      .then((attachment) => {
+        photoAttachment = attachment;
+        renderAttachments();
+      })
+      .catch((error: unknown) => {
+        setAttachmentError(
+          error instanceof Error
+            ? error.message
+            : '사진을 준비하지 못했어요. 다른 사진을 골라 주세요.',
+        );
+      })
+      .finally(() => {
+        mediaBusy = false;
+        syncMediaButtons();
+      });
+  });
+
+  function cleanupMedia(): void {
+    clearRecordingTimers();
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      mediaRecorder.onstop = null;
+      try {
+        mediaRecorder.stop();
+      } catch {
+        // 이미 멈춘 녹음기
+      }
+    }
+    mediaRecorder = null;
+    recording = false;
+    mediaBusy = false;
+    stopStream();
+    clearPreviewUrls();
   }
 
   dateInput.addEventListener('input', () => {
@@ -474,10 +883,19 @@ export function openSealDialog(options: SealDialogOptions): void {
   dialog.addEventListener('cancel', (event) => {
     if (sealing) event.preventDefault();
   });
+  dialog.addEventListener('close', cleanupMedia, { once: true });
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     if (sealing) return;
+    if (recording) {
+      showErrors(['녹음을 먼저 멈춰 주세요.']);
+      return;
+    }
+    if (mediaBusy) {
+      showErrors(['첨부를 준비하는 중이에요. 잠시 후 다시 시도해 주세요.']);
+      return;
+    }
 
     clearErrors();
     const messages: string[] = [];
@@ -523,7 +941,10 @@ export function openSealDialog(options: SealDialogOptions): void {
     dialog.setAttribute('aria-busy', 'true');
     setFormDisabled(true);
     submitLabel.textContent = '봉인하는 중…';
-    busyText.textContent = '편지를 암호화하고 있어요. 잠시만 기다려 주세요.';
+    busyText.textContent =
+      attachmentsForSeal().length > 0
+        ? '편지와 첨부를 암호화하고 있어요. 잠시만 기다려 주세요.'
+        : '편지를 암호화하고 있어요. 잠시만 기다려 주세요.';
     busyText.hidden = false;
 
     void sealCurrent(
@@ -532,6 +953,11 @@ export function openSealDialog(options: SealDialogOptions): void {
       openAt,
       keepLocalInput.checked,
       now,
+      {
+        recovery: recoveryInput.checked,
+        guardian: guardianInput.checked,
+        attachments: attachmentsForSeal(),
+      },
     )
       .then(() => {
         dialog.close();
@@ -551,9 +977,19 @@ export function openSealDialog(options: SealDialogOptions): void {
       });
   });
 
+  function attachmentsForSeal(): AttachmentInput[] {
+    const attachments: AttachmentInput[] = [];
+    if (photoAttachment) attachments.push(photoAttachment);
+    if (audioAttachment) attachments.push(audioAttachment);
+    return attachments;
+  }
+
   updateDdayHint();
   updateStrength();
   syncSubmit();
+  syncMediaButtons();
+  renderAttachments();
+
   showDialog(dialog, {
     trigger: options.trigger ?? null,
     closeOnBackdrop: false,

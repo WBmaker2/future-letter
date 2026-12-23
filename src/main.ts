@@ -11,10 +11,13 @@ import {
 } from './app/letter-service';
 import { startRouter, type Route } from './app/router';
 import { openAppInfoDialog } from './ui/app-info';
+import { mountClassroom } from './ui/classroom-view';
 import { mountCompletion } from './ui/completion';
 import { h } from './ui/dom';
 import { mountLetterView } from './ui/letter-view';
 import { mountMailbox } from './ui/mailbox';
+import { openSettingsDialog } from './ui/settings-dialog';
+import { mountTeacherView } from './ui/teacher-view';
 import { showToast } from './ui/toast';
 import { mountWriter } from './ui/writer';
 
@@ -22,6 +25,8 @@ function mountRoute(route: Route, root: HTMLElement): (() => void) | void {
   if (route.name === 'mailbox') return mountMailbox(root);
   if (route.name === 'write') return mountWriter(root);
   if (route.name === 'done') return mountCompletion(root);
+  if (route.name === 'teacher') return mountTeacherView(root);
+  if (route.name === 'classroom') return mountClassroom(root);
   return mountLetterView(root, route.storageKey);
 }
 
@@ -68,6 +73,10 @@ function setupFooterInfo(): void {
   const infoButton = document.getElementById('app-info-button');
   infoButton?.addEventListener('click', () => {
     openAppInfoDialog(infoButton);
+  });
+  const settingsButton = document.getElementById('settings-button');
+  settingsButton?.addEventListener('click', () => {
+    openSettingsDialog(settingsButton);
   });
 }
 

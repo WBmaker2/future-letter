@@ -4,7 +4,9 @@ export type Route =
   | { name: 'mailbox' }
   | { name: 'write' }
   | { name: 'done' }
-  | { name: 'letter'; storageKey: string };
+  | { name: 'letter'; storageKey: string }
+  | { name: 'teacher' }
+  | { name: 'classroom' };
 
 export type Cleanup = () => void;
 
@@ -23,6 +25,8 @@ export function parseRoute(hash: string): Route {
   if (clean === '' || clean === 'mailbox') return { name: 'mailbox' };
   if (clean === 'write') return { name: 'write' };
   if (clean === 'done') return { name: 'done' };
+  if (clean === 'teacher') return { name: 'teacher' };
+  if (clean === 'classroom') return { name: 'classroom' };
 
   const match = /^letter\/([^/]+)$/.exec(clean);
   if (match && match[1]) {
@@ -39,6 +43,8 @@ export function routeToHash(route: Route): string {
   if (route.name === 'mailbox') return '#/mailbox';
   if (route.name === 'write') return '#/write';
   if (route.name === 'done') return '#/done';
+  if (route.name === 'teacher') return '#/teacher';
+  if (route.name === 'classroom') return '#/classroom';
   return `#/letter/${encodeURIComponent(route.storageKey)}`;
 }
 

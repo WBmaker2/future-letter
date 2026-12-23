@@ -1,22 +1,30 @@
 import { navigate } from '../app/router';
+import { getState, subscribe } from '../app/store';
 import {
   clearSessionPayload,
   deleteRecord,
   downloadCalendarInvite,
   exportText,
   getRecord,
+  getSessionAttachments,
   getSessionPayload,
   isTransientRecord,
   openRecord,
 } from '../app/letter-service';
 import { MESSAGES } from '../data/messages';
+import { formatFileSize } from '../domain/format';
 import {
   calendarDaysUntil,
   formatDateDot,
   formatKoreanDateTime,
   formatTime,
 } from '../domain/letter';
-import type { LetterPayload, LetterRecord } from '../domain/types';
+import type {
+  DecryptedAttachment,
+  LetterPayload,
+  LetterRecord,
+  OpenCredentials,
+} from '../domain/types';
 import { h, clearNode } from './dom';
 import { svgIcon } from './icons';
 import { openCertificateDialog, printLetter } from './certificate';
@@ -25,17 +33,23 @@ import { showToast } from './toast';
 
 type ViewMode = 'missing' | 'lock' | 'unlock' | 'read';
 
+const IDLE_LOCK_MS = 120_000;
+
 export function mountLetterView(
   root: HTMLElement,
   storageKey: string,
 ): () => void {
   let record: LetterRecord | undefined = getRecord(storageKey);
   let payload: LetterPayload | null = null;
+  let attachments: DecryptedAttachment[] = [];
   let mode: ViewMode = 'missing';
   let nextTimer: number | null = null;
   let lastLockTitle = '';
   let opening = false;
   let largeText = false;
+  let readActive = false;
+  let idleTimer: number | null = null;
+  let attachmentUrls: string[] = [];
 
   const content = h('div', { class: 'letter-view-content' });
   const live = h('p', {
@@ -145,6 +159,11 @@ export function mountLetterView(
   function renderLock(): void {
     if (!record) return;
     mode = 'lock';
+    readActive = false;
+    clearIdleTimer();
+    clearConceal();
+    clearAttachmentUrls();
+    delete view.dataset.readingTheme;
     const now = new Date();
     const openAt = new Date(record.openAt);
     const title = lockTitleText(openAt, now);
@@ -250,7 +269,16 @@ export function mountLetterView(
   function renderUnlock(): void {
     if (!record) return;
     mode = 'unlock';
+    readActive = false;
+    clearIdleTimer();
+    clearConceal();
+    delete view.dataset.readingTheme;
     const openAt = new Date(record.openAt);
+    const hasRecovery =
+      record.version === 2 && Boolean(record.keyWraps.recovery);
+    const hasGuardian =
+      record.version === 2 && Boolean(record.keyWraps.guardian);
+    let useRecovery = false;
 
     const passwordInput = h('input', {
       type: 'password',
@@ -265,6 +293,38 @@ export function mountLetterView(
         'aria-describedby': 'unlock-error',
       },
     });
+    const recoveryInput = hasRecovery
+      ? h('input', {
+          type: 'text',
+          id: 'unlock-recovery',
+          name: 'recoveryCode',
+          class: 'input code-input',
+          autocomplete: 'off',
+          spellcheck: false,
+          placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX',
+          attrs: {
+            autocapitalize: 'characters',
+            autocorrect: 'off',
+            'aria-describedby': 'unlock-error',
+          },
+        })
+      : null;
+    const guardianInput = hasGuardian
+      ? h('input', {
+          type: 'text',
+          id: 'unlock-guardian',
+          name: 'guardianCode',
+          class: 'input code-input',
+          autocomplete: 'off',
+          spellcheck: false,
+          placeholder: '보관자에게 받은 키',
+          attrs: {
+            autocapitalize: 'characters',
+            autocorrect: 'off',
+            'aria-describedby': 'unlock-error',
+          },
+        })
+      : null;
     const passwordError = h('p', {
       class: 'field-error',
       id: 'unlock-error',
@@ -290,49 +350,162 @@ export function mountLetterView(
       '인증서 보기',
     );
 
+    const credentialFields = h('div', { class: 'credential-fields' });
+    const modeToggleButton = hasRecovery
+      ? h(
+          'button',
+          {
+            type: 'button',
+            class: 'link-button',
+            id: 'unlock-mode-toggle',
+            attrs: { 'aria-pressed': 'false' },
+            on: {
+              click: () => {
+                useRecovery = !useRecovery;
+                clearError();
+                renderCredentialFields();
+                (useRecovery ? recoveryInput : passwordInput)?.focus();
+              },
+            },
+          },
+          '비밀번호 대신 복구 코드로 열기',
+        )
+      : null;
+
+    function clearError(): void {
+      passwordError.textContent = '';
+      passwordError.hidden = true;
+      passwordInput.removeAttribute('aria-invalid');
+      recoveryInput?.removeAttribute('aria-invalid');
+      guardianInput?.removeAttribute('aria-invalid');
+    }
+
+    function showError(message: string, focusEl: HTMLElement | null): void {
+      passwordError.textContent = message;
+      passwordError.hidden = false;
+      focusEl?.setAttribute('aria-invalid', 'true');
+      focusEl?.focus();
+    }
+
+    function renderCredentialFields(): void {
+      clearNode(credentialFields);
+      if (useRecovery && recoveryInput) {
+        credentialFields.append(
+          h(
+            'div',
+            { class: 'field' },
+            h(
+              'label',
+              { class: 'field-label', attrs: { for: 'unlock-recovery' } },
+              '복구 코드',
+            ),
+            recoveryInput,
+            h('p', {
+              class: 'field-hint',
+              text: '봉인할 때 만든 복구 코드를 입력하세요. 대소문자와 하이픈은 자동으로 맞춰져요.',
+            }),
+          ),
+        );
+      } else {
+        credentialFields.append(
+          h(
+            'div',
+            { class: 'field' },
+            h(
+              'label',
+              { class: 'field-label', attrs: { for: 'unlock-password' } },
+              '봉인할 때 정한 비밀번호',
+            ),
+            h('div', { class: 'password-row' }, passwordInput, toggle),
+          ),
+        );
+      }
+      if (guardianInput) {
+        credentialFields.append(
+          h(
+            'div',
+            { class: 'field' },
+            h(
+              'label',
+              { class: 'field-label', attrs: { for: 'unlock-guardian' } },
+              '보관자 키',
+            ),
+            guardianInput,
+            h('p', {
+              class: 'field-hint',
+              text: '열람일 전에 보관자에게 받은 키를 함께 입력하세요. 보관자 키가 없으면 열 수 없어요.',
+            }),
+          ),
+        );
+      }
+      if (modeToggleButton) {
+        modeToggleButton.textContent = useRecovery
+          ? '비밀번호로 열기'
+          : '비밀번호 대신 복구 코드로 열기';
+        modeToggleButton.setAttribute('aria-pressed', String(useRecovery));
+      }
+    }
+
+    for (const input of [passwordInput, recoveryInput, guardianInput]) {
+      input?.addEventListener('input', clearError);
+    }
+
     const form = h(
       'form',
       { class: 'unlock-form', novalidate: true },
-      h(
-        'div',
-        { class: 'field' },
-        h(
-          'label',
-          { class: 'field-label', attrs: { for: 'unlock-password' } },
-          '봉인할 때 정한 비밀번호',
-        ),
-        h('div', { class: 'password-row' }, passwordInput, toggle),
-        passwordError,
-      ),
+      credentialFields,
+      passwordError,
+      ...(modeToggleButton ? [modeToggleButton] : []),
       submitButton,
     );
 
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       if (opening || !record) return;
+      clearError();
 
-      const password = passwordInput.value;
-      if (!password) {
-        passwordError.textContent = '비밀번호를 입력해 주세요.';
-        passwordError.hidden = false;
-        passwordInput.setAttribute('aria-invalid', 'true');
-        passwordInput.focus();
-        return;
+      const credentials: OpenCredentials = {};
+      if (useRecovery) {
+        const recoveryCode = recoveryInput?.value.trim() ?? '';
+        if (!recoveryCode) {
+          showError('복구 코드를 입력해 주세요.', recoveryInput);
+          return;
+        }
+        credentials.recoveryCode = recoveryCode;
+      } else {
+        const password = passwordInput.value;
+        if (!password) {
+          showError('비밀번호를 입력해 주세요.', passwordInput);
+          return;
+        }
+        credentials.password = password;
+      }
+      if (guardianInput) {
+        const guardianCode = guardianInput.value.trim();
+        if (!guardianCode) {
+          showError(
+            '보관자 키를 함께 입력해 주세요.',
+            guardianInput,
+          );
+          return;
+        }
+        credentials.guardianCode = guardianCode;
       }
 
-      passwordError.hidden = true;
-      passwordError.textContent = '';
-      passwordInput.removeAttribute('aria-invalid');
       opening = true;
       passwordInput.disabled = true;
       toggle.disabled = true;
+      if (recoveryInput) recoveryInput.disabled = true;
+      if (guardianInput) guardianInput.disabled = true;
+      if (modeToggleButton) modeToggleButton.disabled = true;
       submitButton.disabled = true;
       submitLabel.textContent = '여는 중…';
 
-      void openRecord(record, password)
+      void openRecord(record, credentials)
         .then((result) => {
           opening = false;
           payload = result.payload;
+          attachments = result.attachments;
           record = result.record;
           mode = 'read';
           renderRead();
@@ -342,16 +515,33 @@ export function mountLetterView(
           opening = false;
           passwordInput.disabled = false;
           toggle.disabled = false;
+          if (recoveryInput) {
+            recoveryInput.disabled = false;
+            recoveryInput.value = '';
+          }
+          if (guardianInput) {
+            guardianInput.disabled = false;
+            guardianInput.value = '';
+          }
+          if (modeToggleButton) modeToggleButton.disabled = false;
           submitButton.disabled = false;
           submitLabel.textContent = '편지 열기';
           passwordInput.value = '';
-          passwordError.textContent =
-            error instanceof Error ? error.message : MESSAGES.openFailed;
-          passwordError.hidden = false;
-          passwordInput.setAttribute('aria-invalid', 'true');
-          passwordInput.focus();
+          showError(
+            error instanceof Error ? error.message : MESSAGES.openFailed,
+            useRecovery ? recoveryInput : passwordInput,
+          );
         });
     });
+
+    renderCredentialFields();
+
+    const lateDays = Math.floor(
+      Math.max(0, Date.now() - openAt.getTime()) / 86_400_000,
+    );
+    const eyebrow = lateDays >= 1 ? '늦게 도착한 편지' : '열람일이 되었어요';
+    const latePrefix =
+      lateDays >= 1 ? `${lateDays}일 늦게 도착했어요. ` : '';
 
     clearNode(content);
     content.append(
@@ -372,9 +562,9 @@ export function mountLetterView(
         h(
           'div',
           { class: 'unlock-art', attrs: { 'aria-hidden': 'true' } },
-          h('div', { class: 'unlock-stamp' }, svgIcon('unlock', 28)),
+          h('div', { class: 'unlock-stamp' }, svgIcon(hasGuardian ? 'shield' : 'unlock', 28)),
         ),
-        h('p', { class: 'eyebrow', text: '열람일이 되었어요' }),
+        h('p', { class: 'eyebrow', text: eyebrow }),
         h('h1', { class: 'view-title', text: '편지를 열어 볼까요?' }),
         h(
           'p',
@@ -384,7 +574,9 @@ export function mountLetterView(
         ),
         h('p', {
           class: 'lock-lede',
-          text: '봉인할 때 정한 비밀번호를 입력하면 편지가 열려요. 비밀번호는 이 기기 밖으로 나가지 않아요.',
+          text: `${latePrefix}봉인할 때 정한 비밀번호${
+            hasRecovery ? ' 또는 복구 코드' : ''
+          }${hasGuardian ? '와 보관자 키' : ''}를 입력하면 편지가 열려요. 입력한 값은 이 기기 밖으로 나가지 않아요.`,
         }),
         form,
         h(
@@ -405,6 +597,10 @@ export function mountLetterView(
   function renderRead(): void {
     if (!record || !payload) return;
     mode = 'read';
+    readActive = true;
+    clearConceal();
+    clearAttachmentUrls();
+    view.dataset.readingTheme = getState().settings.readingTheme;
     const openAt = new Date(record.openAt);
     const openedAt = new Date(record.openedAt ?? Date.now());
 
@@ -527,7 +723,7 @@ export function mountLetterView(
     const letterPaper = h(
       'article',
       {
-        class: 'letter-paper letter-paper--read',
+        class: 'letter-paper letter-paper--read is-opening',
         dataset: { theme: payload.theme },
         attrs: { 'aria-label': '편지 본문' },
       },
@@ -540,6 +736,65 @@ export function mountLetterView(
       h('div', { class: 'letter-body', text: payload.body }),
       h('p', { class: 'letter-sign', text: '미래의 나에게' }),
     );
+
+    const attachmentSection =
+      attachments.length > 0
+        ? h(
+            'section',
+            {
+              class: 'read-attachments',
+              attrs: { 'aria-labelledby': 'read-attachments-title' },
+            },
+            h('h2', {
+              class: 'read-attachments-title',
+              id: 'read-attachments-title',
+              text: '함께 봉인한 첨부',
+            }),
+            ...attachments.map((attachment) => {
+              const isImage = attachment.meta.kind === 'image';
+              const url = URL.createObjectURL(
+                new Blob([attachment.data as unknown as BlobPart], {
+                  type: attachment.meta.mime,
+                }),
+              );
+              attachmentUrls.push(url);
+              const media = isImage
+                ? h('img', {
+                    class: 'read-attachment-image',
+                    src: url,
+                    alt: `${attachment.meta.name} 사진`,
+                  })
+                : h('audio', {
+                    class: 'read-attachment-audio',
+                    attrs: { controls: '', preload: 'metadata' },
+                    src: url,
+                  });
+              return h(
+                'div',
+                { class: 'read-attachment' },
+                media,
+                h(
+                  'div',
+                  { class: 'read-attachment-meta' },
+                  h('strong', { text: attachment.meta.name }),
+                  h('span', {
+                    text: `${isImage ? '사진' : '음성'} · ${formatFileSize(attachment.meta.size)}`,
+                  }),
+                  h(
+                    'a',
+                    {
+                      class: 'btn btn-secondary btn-small',
+                      href: url,
+                      download: attachment.meta.name,
+                    },
+                    svgIcon('download', 16),
+                    isImage ? '사진 저장' : '음성 저장',
+                  ),
+                ),
+              );
+            }),
+          )
+        : h('span', { hidden: true });
 
     clearNode(content);
     content.append(
@@ -565,6 +820,7 @@ export function mountLetterView(
         }),
       ),
       letterPaper,
+      attachmentSection,
       h(
         'div',
         { class: 'read-actions', attrs: { role: 'group', 'aria-label': '편지 후처리' } },
@@ -583,6 +839,54 @@ export function mountLetterView(
     );
 
     heading.focus({ preventScroll: true });
+    armIdleTimer();
+  }
+
+  function clearAttachmentUrls(): void {
+    for (const url of attachmentUrls) URL.revokeObjectURL(url);
+    attachmentUrls = [];
+  }
+
+  function clearIdleTimer(): void {
+    if (idleTimer !== null) {
+      window.clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  }
+
+  function clearConceal(): void {
+    view.classList.remove('is-concealed');
+  }
+
+  function armIdleTimer(): void {
+    clearIdleTimer();
+    if (mode !== 'read' || !getState().settings.sharedDeviceMode) return;
+    idleTimer = window.setTimeout(() => {
+      if (mode === 'read') {
+        lockRead('공용 기기 모드라 자리를 비운 동안 편지가 다시 잠겼어요.');
+      }
+    }, IDLE_LOCK_MS);
+  }
+
+  function onReadActivity(): void {
+    if (mode === 'read' && getState().settings.sharedDeviceMode) {
+      armIdleTimer();
+    }
+  }
+
+  function lockRead(message: string): void {
+    if (mode !== 'read') return;
+    payload = null;
+    attachments = [];
+    clearAttachmentUrls();
+    clearIdleTimer();
+    clearConceal();
+    readActive = false;
+    clearSessionPayload(storageKey);
+    const now = Date.now();
+    if (record && now >= Date.parse(record.openAt)) renderUnlock();
+    else renderLock();
+    announce(message);
   }
 
   function updateLockTitle(now: Date): void {
@@ -611,10 +915,7 @@ export function mountLetterView(
       renderLock();
       announce('기기 시간이 열람일 전으로 돌아가 다시 잠겼어요.');
     } else if (mode === 'read' && payload && now.getTime() < openTime) {
-      payload = null;
-      clearSessionPayload(storageKey);
-      renderLock();
-      announce('기기 시간이 열람일 전으로 돌아가 편지를 다시 잠갔어요.');
+      lockRead('기기 시간이 열람일 전으로 돌아가 편지를 다시 잠갔어요.');
     }
 
     scheduleNext();
@@ -633,8 +934,23 @@ export function mountLetterView(
     nextTimer = window.setTimeout(tick, delay);
   }
 
-  function onFocusOrVisibility(): void {
+  function onFocus(): void {
     if (document.visibilityState === 'hidden') return;
+    tick();
+  }
+
+  function onVisibilityChange(): void {
+    if (document.visibilityState === 'hidden') {
+      if (mode === 'read' && readActive) {
+        if (getState().settings.sharedDeviceMode) {
+          lockRead('탭을 떠난 동안 편지가 다시 잠겼어요.');
+        } else {
+          view.classList.add('is-concealed');
+        }
+      }
+      return;
+    }
+    clearConceal();
     tick();
   }
 
@@ -644,6 +960,7 @@ export function mountLetterView(
     const existingPayload = getSessionPayload(storageKey);
     if (existingPayload) {
       payload = existingPayload;
+      attachments = getSessionAttachments(storageKey);
       renderRead();
     } else if (Date.now() < Date.parse(record.openAt)) {
       renderLock();
@@ -652,18 +969,33 @@ export function mountLetterView(
     }
   }
 
+  const unsubscribe = subscribe(() => {
+    if (mode !== 'read') return;
+    view.dataset.readingTheme = getState().settings.readingTheme;
+    if (getState().settings.sharedDeviceMode) armIdleTimer();
+    else clearIdleTimer();
+  });
+
   root.append(view);
   scheduleNext();
-  window.addEventListener('focus', onFocusOrVisibility);
-  document.addEventListener('visibilitychange', onFocusOrVisibility);
+  window.addEventListener('focus', onFocus);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  document.addEventListener('pointerdown', onReadActivity);
+  document.addEventListener('keydown', onReadActivity);
 
   return () => {
+    unsubscribe();
     if (nextTimer !== null) {
       window.clearTimeout(nextTimer);
       nextTimer = null;
     }
-    window.removeEventListener('focus', onFocusOrVisibility);
-    document.removeEventListener('visibilitychange', onFocusOrVisibility);
+    clearIdleTimer();
+    clearConceal();
+    clearAttachmentUrls();
+    window.removeEventListener('focus', onFocus);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    document.removeEventListener('pointerdown', onReadActivity);
+    document.removeEventListener('keydown', onReadActivity);
     clearSessionPayload(storageKey);
   };
 }

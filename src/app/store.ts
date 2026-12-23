@@ -9,6 +9,9 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: DEFAULT_THEME,
   lastRecipient: DEFAULT_RECIPIENT,
   installDismissed: false,
+  sharedDeviceMode: false,
+  readingTheme: 'paper',
+  lastBackupAt: null,
 };
 
 export interface AppState {

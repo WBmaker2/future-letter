@@ -26,7 +26,7 @@ import {
 } from '../../src/storage/idb';
 
 function record(overrides: Partial<LetterRecord> = {}): LetterRecord {
-  return {
+  const base: LetterRecord = {
     format: 'future-letter',
     version: 1,
     id: 'fl_8c1f0b2e-0000-4000-8000-000000000001',
@@ -43,8 +43,8 @@ function record(overrides: Partial<LetterRecord> = {}): LetterRecord {
     storageKey: 'fl_8c1f0b2e-0000-4000-8000-000000000001',
     addedAt: 1_700_000_000_000,
     source: 'local',
-    ...overrides,
   };
+  return { ...base, ...overrides } as LetterRecord;
 }
 
 async function resetDatabase(): Promise<void> {
@@ -111,6 +111,9 @@ describe('IndexedDB storage', () => {
       theme: 'starry',
       lastRecipient: '2027년의 나',
       installDismissed: true,
+      sharedDeviceMode: true,
+      readingTheme: 'dark',
+      lastBackupAt: 1_700_000_000_000,
     };
     await putSettings(settings);
     expect(await getSettings()).toEqual(settings);

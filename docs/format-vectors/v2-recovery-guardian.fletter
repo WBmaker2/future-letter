@@ -1,0 +1,67 @@
+{
+  "format": "future-letter",
+  "version": 2,
+  "id": "fl_00000000-0000-4000-8000-000000000202",
+  "createdAt": "2026-12-23T00:00:00.000Z",
+  "openAt": "2027-12-23T00:00:00.000Z",
+  "keyWraps": {
+    "password": {
+      "kdf": {
+        "name": "PBKDF2",
+        "hash": "SHA-256",
+        "iterations": 600000,
+        "salt": "QEFCQ0RFRkdISUpLTE1OTw=="
+      },
+      "cipher": {
+        "name": "AES-GCM",
+        "iv": "UFFSU1RVVldYWVpb"
+      },
+      "wrappedKey": "JFoVhzOwIhxmZVUK5C0+RZvm8SPSKO+Fvj2bYkymyxLM291JUlv83ekVayo+1r8z"
+    },
+    "recovery": {
+      "kdf": {
+        "name": "PBKDF2",
+        "hash": "SHA-256",
+        "iterations": 600000,
+        "salt": "YGFiY2RlZmdoaWprbG1ubw=="
+      },
+      "cipher": {
+        "name": "AES-GCM",
+        "iv": "cHFyc3R1dnd4eXp7"
+      },
+      "wrappedKey": "BeV70q0w7vm4oXSf2n6Wqcdmx6GTWTbrYq1De7ktwk8Sa2782d7jRh4yGVcJAt8b"
+    },
+    "guardian": {
+      "kdf": {
+        "name": "PBKDF2",
+        "hash": "SHA-256",
+        "iterations": 600000,
+        "salt": "gIGCg4SFhoeIiYqLjI2Ojw=="
+      },
+      "cipher": {
+        "name": "AES-GCM",
+        "iv": "kJGSk5SVlpeYmZqb"
+      },
+      "wrappedKey": "qeGwJ1ASCiDqwdoyZ40DQ7WZHdVyMsOP/1SqBLY9q5uYaW3UCnKjZbUpqXC4pZGP"
+    }
+  },
+  "payload": {
+    "cipher": {
+      "name": "AES-GCM",
+      "iv": "oKGio6Slpqeoqaqr"
+    },
+    "ciphertext": "BR7WUae+8MPERtmYHH9HTRT74eyuEMq/l7Ige0tEg9prPEnYY4v5WCdnXwHE0nB0znOQnlZoNN9RGKpOo+SfrTwe8LaDMPVlJK4/1GPINYbwKh6RkIYDSXpWiF+988HkmG4yjXnezdDB1ultYrxyYkEy4iBqYMUv7ZUeBjvl8sLTHRDGcRvxd4nac4Hn6z51OGES1CvViU665xkurNwZhyz9vzr6SDdfGOoaZAB9e8WfYYSFYAaWlQIaHFbZg72D7OLAj3iH0x9krKr5lvcVE41+kYTRp0zut6YmbaPhJHXCPBRQhat7+EXsjSJjB+Vf5AxkoORhaUfvoLhnXPZpkyrmtusu6DOi9Lfn0ASTqxmuP6m2C8L9q0Bbahpu4qfAL9cvrow4AUt7XPCgmwu84sBDB60u3lYQypUmTj5lXIlg8Rr8EYfdQAPkFjwm5i3n4L49YXiI5NfS7YjrqHKdhrpkRHg3dDKAnOJ7MmLxyqhacEdGeOA10349auwY6i+vNyW2ovubj0Xe6SBc1BOifWI8jEQQ06+blES9m5PwKmPgU12h9Kqh1Xv9BDpu57/p5qFUispjGLAORAXdrrz8+r9fCDY="
+  },
+  "attachments": [
+    {
+      "id": "at_00000000-0000-4000-8000-00000000201",
+      "iv": "sLGys7S1tre4ubq7",
+      "ciphertext": "N/gpQ5clzwYSJsoAiGgYqsJciyM3dPIk"
+    },
+    {
+      "id": "at_00000000-0000-4000-8000-00000000202",
+      "iv": "wMHCw8TFxsfIycrL",
+      "ciphertext": "Y5ky/Y5hHUAtixsEBYSfXTzgG8y30Q=="
+    }
+  ]
+}

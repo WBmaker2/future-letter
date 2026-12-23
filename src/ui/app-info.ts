@@ -29,6 +29,15 @@ export function openAppInfoDialog(trigger?: HTMLElement | null): void {
       isServiceWorkerControlled() ? '준비됨' : '첫 방문 후 준비돼요',
     ],
     ['실행 방식', isStandalonePwa() ? '설치된 앱처럼 실행 중' : '브라우저 탭에서 실행 중'],
+    ['공용 기기 모드', state.settings.sharedDeviceMode ? '켜짐' : '꺼짐'],
+    [
+      '읽기 테마',
+      state.settings.readingTheme === 'dark'
+        ? '어두운 읽기'
+        : state.settings.readingTheme === 'contrast'
+          ? '고대비'
+          : '편지지 그대로',
+    ],
     ['보관한 편지', `${state.records.length}통`],
   ];
 

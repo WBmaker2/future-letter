@@ -10,7 +10,8 @@ import {
   sealLetter,
 } from '../../src/crypto/letter-crypto';
 import { SEAL_ITERATIONS } from '../../src/domain/constants';
-import type { LetterPayload, SealedLetter } from '../../src/domain/types';
+import type { LetterPayload } from '../../src/domain/types';
+import type { SealedLetterV1 } from '../../src/domain/types';
 
 const payload: LetterPayload = {
   recipient: '1년 뒤의 나',
@@ -32,7 +33,7 @@ async function sealWithIterations(
   input: LetterPayload,
   password: string,
   iterations: number,
-): Promise<SealedLetter> {
+): Promise<SealedLetterV1> {
   const id = 'fl_00000000-0000-4000-8000-000000000001';
   const createdAt = now.toISOString();
   const openAtIso = openAt.toISOString();
@@ -131,7 +132,7 @@ describe('letter-crypto', () => {
 
   it('ciphertext를 1바이트 바꾸면 복호화가 실패한다', async () => {
     const sealed = await sealLetter(payload, '1234', openAt, now);
-    const tampered: SealedLetter = {
+    const tampered: SealedLetterV1 = {
       ...sealed,
       ciphertext: flipFirstByte(sealed.ciphertext),
     };
@@ -140,7 +141,7 @@ describe('letter-crypto', () => {
 
   it('openAt을 바꾸면 AAD 불일치로 실패한다', async () => {
     const sealed = await sealLetter(payload, '1234', openAt, now);
-    const tampered: SealedLetter = {
+    const tampered: SealedLetterV1 = {
       ...sealed,
       openAt: new Date(openAt.getTime() + 86_400_000).toISOString(),
     };
@@ -149,7 +150,7 @@ describe('letter-crypto', () => {
 
   it('id를 바꾸면 AAD 불일치로 실패한다', async () => {
     const sealed = await sealLetter(payload, '1234', openAt, now);
-    const tampered: SealedLetter = {
+    const tampered: SealedLetterV1 = {
       ...sealed,
       id: 'fl_00000000-0000-4000-8000-000000000002',
     };
@@ -158,7 +159,7 @@ describe('letter-crypto', () => {
 
   it('잘못된 base64 salt는 손상된 파일로 거부한다', async () => {
     const sealed = await sealLetter(payload, '1234', openAt, now);
-    const tampered: SealedLetter = {
+    const tampered: SealedLetterV1 = {
       ...sealed,
       kdf: { ...sealed.kdf, salt: '!!!!' },
     };

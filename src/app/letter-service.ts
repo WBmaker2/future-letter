@@ -1,15 +1,16 @@
 import { CryptoUnavailableError, DecryptError } from '../crypto/errors';
 import { getFileFingerprint } from '../crypto/fingerprint';
 import { decryptCardLabel, encryptCardLabel } from '../crypto/label-crypto';
-import { openLetter, sealLetter } from '../crypto/letter-crypto';
+import { openLetterAuto, sealLetterV2 } from '../crypto/letter-crypto-v2';
 import { MESSAGES } from '../data/messages';
 import { parseBundleText, serializeBundle } from '../domain/bundle';
 import { buildOpenEventIcs, getCalendarFileName } from '../domain/calendar';
 import {
+  DB_NAME,
   MAX_BUNDLE_FILE_BYTES,
-  MAX_FILE_BYTES,
   MAX_LABEL,
   MAX_RECIPIENT,
+  MAX_V2_FILE_BYTES,
 } from '../domain/constants';
 import {
   countChars,
@@ -17,6 +18,7 @@ import {
   formatDateDash,
   formatDateTimeDot,
   getLetterFileBaseName,
+  getSealCode,
   parseLetterPayload,
 } from '../domain/letter';
 import {
@@ -26,15 +28,19 @@ import {
   validateLetterFile,
 } from '../domain/schema';
 import type {
+  DecryptedAttachment,
   LastSealed,
   LetterPayload,
   LetterRecord,
+  OpenCredentials,
+  SealOptions,
   SealedLetter,
   Settings,
 } from '../domain/types';
-import { isTheme } from '../domain/types';
+import { isReadingTheme, isTheme } from '../domain/types';
 import { clearDraft } from '../storage/draft';
 import {
+  closeDb,
   deleteLabel,
   deleteLetter,
   getAllLabels,
@@ -64,6 +70,7 @@ export interface BundleImportResult {
 export interface OpenResult {
   payload: LetterPayload;
   record: LetterRecord;
+  attachments: DecryptedAttachment[];
 }
 
 export interface InstallPromptEvent extends Event {
@@ -72,6 +79,7 @@ export interface InstallPromptEvent extends Event {
 }
 
 const sessionPayloads = new Map<string, LetterPayload>();
+const sessionAttachments = new Map<string, DecryptedAttachment[]>();
 let installPromptEvent: InstallPromptEvent | null = null;
 let applyUpdateHandler: (() => void) | null = null;
 
@@ -92,10 +100,20 @@ function normalizeSettings(raw: unknown): Settings {
       ? recipient
       : DEFAULT_SETTINGS.lastRecipient;
 
+  const lastBackupAt =
+    typeof raw.lastBackupAt === 'number' && Number.isFinite(raw.lastBackupAt)
+      ? raw.lastBackupAt
+      : null;
+
   return {
     theme,
     lastRecipient,
     installDismissed: raw.installDismissed === true,
+    sharedDeviceMode: raw.sharedDeviceMode === true,
+    readingTheme: isReadingTheme(raw.readingTheme)
+      ? raw.readingTheme
+      : DEFAULT_SETTINGS.readingTheme,
+    lastBackupAt,
   };
 }
 
@@ -300,19 +318,30 @@ export function getSessionPayload(storageKey: string): LetterPayload | undefined
   return sessionPayloads.get(storageKey);
 }
 
+export function getSessionAttachments(
+  storageKey: string,
+): DecryptedAttachment[] {
+  return sessionAttachments.get(storageKey) ?? [];
+}
+
 export function setSessionPayload(
   storageKey: string,
   payload: LetterPayload,
+  attachments: DecryptedAttachment[] = [],
 ): void {
   sessionPayloads.set(storageKey, payload);
+  if (attachments.length > 0) sessionAttachments.set(storageKey, attachments);
+  else sessionAttachments.delete(storageKey);
 }
 
 export function clearSessionPayload(storageKey: string): void {
   sessionPayloads.delete(storageKey);
+  sessionAttachments.delete(storageKey);
 }
 
 export function clearAllSessionPayloads(): void {
   sessionPayloads.clear();
+  sessionAttachments.clear();
 }
 
 function downloadBlob(filename: string, content: string | Blob, mime: string): void {
@@ -350,11 +379,52 @@ export function downloadCalendarInvite(
   );
 }
 
+export function downloadKeySheet(
+  sealed: Pick<SealedLetter, 'id' | 'openAt'>,
+  recoveryCode: string | null,
+  guardianCode: string | null,
+): void {
+  if (!recoveryCode && !guardianCode) return;
+  const openAt = new Date(sealed.openAt);
+  const lines = [
+    '미래의 나에게 — 복구·보관자 키 메모',
+    '',
+    `봉인 번호: No. ${getSealCode(sealed.id)}`,
+    `열람일: ${formatDateTimeDot(openAt)}`,
+    `ID: ${sealed.id}`,
+    '',
+  ];
+  if (recoveryCode) {
+    lines.push(
+      '[복구 코드]',
+      recoveryCode,
+      '→ 비밀번호를 잊었을 때 이 코드로 편지를 열 수 있어요. .fletter 파일과 따로 보관하세요.',
+      '',
+    );
+  }
+  if (guardianCode) {
+    lines.push(
+      '[보관자 키]',
+      guardianCode,
+      '→ 믿을 수 있는 보관자(교사·부모 등)에게 전달하세요. 열람일 전에는 건네지 않는 약속이 필요해요.',
+      '',
+    );
+  }
+  lines.push(
+    '이 메모에는 편지 본문이 없습니다. 하지만 키를 가진 사람은 파일을 열 수 있으니 안전한 곳에 보관하세요.',
+  );
+  downloadBlob(
+    `future-letter-keys_${formatDateDash(openAt)}_${getSealCode(sealed.id)}.txt`,
+    `\uFEFF${lines.join('\n')}\n`,
+    'text/plain;charset=utf-8',
+  );
+}
+
 export async function readAndValidateFile(file: File): Promise<SealedLetter> {
-  if (file.size > MAX_FILE_BYTES) {
+  if (file.size > MAX_V2_FILE_BYTES) {
     throw new LetterFileError(
       'TOO_LARGE',
-      '파일이 너무 커요. 1MB 이하의 .fletter 파일만 가져올 수 있어요.',
+      '파일이 너무 커요. 8MB 이하의 .fletter 파일만 가져올 수 있어요.',
     );
   }
 
@@ -374,7 +444,7 @@ export async function readBundleFileText(file: File): Promise<string> {
   if (file.size > MAX_BUNDLE_FILE_BYTES) {
     throw new LetterFileError(
       'BUNDLE_TOO_LARGE',
-      '백업 파일이 너무 커요. 10MB 이하의 .fletters 파일만 가져올 수 있어요.',
+      '백업 파일이 너무 커요. 20MB 이하의 .fletters 파일만 가져올 수 있어요.',
     );
   }
   try {
@@ -393,9 +463,24 @@ export async function sealCurrent(
   openAt: Date,
   keepLocal: boolean,
   now = new Date(),
+  options: SealOptions = {},
 ): Promise<LastSealed> {
-  const normalizedPayload = parseLetterPayload(payload);
-  const sealed = await sealLetter(normalizedPayload, password, openAt, now);
+  const attachmentMetas = options.attachments?.map(
+    ({ id, kind, mime, name, size }) => ({ id, kind, mime, name, size }),
+  );
+  const normalizedPayload = parseLetterPayload({
+    ...payload,
+    ...(attachmentMetas && attachmentMetas.length > 0
+      ? { attachments: attachmentMetas }
+      : {}),
+  });
+  const { sealed, recoveryCode, guardianCode } = await sealLetterV2(
+    normalizedPayload,
+    password,
+    openAt,
+    options,
+    now,
+  );
 
   let fingerprint = '';
   try {
@@ -442,6 +527,8 @@ export async function sealCurrent(
     sealed,
     payload: normalizedPayload,
     fingerprint,
+    recoveryCode,
+    guardianCode,
     stored,
     keepLocal,
     storageWarning,
@@ -523,9 +610,10 @@ export async function importRecord(
 
 export async function openRecord(
   record: LetterRecord,
-  password: string,
+  credentials: string | OpenCredentials,
 ): Promise<OpenResult> {
-  const payload = await openLetter(record, password);
+  const opened = await openLetterAuto(record, credentials);
+  const payload = opened.payload;
   let updated = record;
 
   if (record.openedAt === undefined) {
@@ -543,8 +631,8 @@ export async function openRecord(
     upsertRecord(updated);
   }
 
-  setSessionPayload(record.storageKey, payload);
-  return { payload, record: updated };
+  setSessionPayload(record.storageKey, payload, opened.attachments);
+  return { payload, record: updated, attachments: opened.attachments };
 }
 
 export async function deleteRecord(storageKey: string): Promise<void> {
@@ -585,6 +673,13 @@ export function exportText(record: LetterRecord, payload: LetterPayload): void {
     `제목: ${payload.title || '제목 없음'}`,
     `봉인일: ${formatDateTimeDot(created)}`,
     `열람일: ${formatDateTimeDot(open)}`,
+    ...(payload.attachments?.length
+      ? [
+          `첨부: ${payload.attachments
+            .map((item) => (item.kind === 'image' ? '사진 1장' : '음성 1개'))
+            .join(', ')} (파일은 앱의 읽기 화면에서 저장할 수 있어요)`,
+        ]
+      : []),
     '',
     '---',
     '',
@@ -604,15 +699,17 @@ export function exportBundle(): void {
   if (records.length === 0) {
     throw new Error('백업할 편지가 없어요.');
   }
+  const now = new Date();
   const content = serializeBundle(
     records.map((record) => validateLetterFile(record)),
-    new Date(),
+    now,
   );
   downloadBlob(
-    `future-letter-backup_${formatDateDash(new Date())}.fletters`,
+    `future-letter-backup_${formatDateDash(now)}.fletters`,
     content,
     'application/json',
   );
+  void updateSettings({ lastBackupAt: now.getTime() });
 }
 
 export async function importBundleText(
@@ -745,6 +842,48 @@ export async function dismissInstall(): Promise<void> {
   installPromptEvent = null;
   setState({ installAvailable: false });
   await updateSettings({ installDismissed: true });
+}
+
+export async function wipeAllData(): Promise<void> {
+  clearAllSessionPayloads();
+  clearDraft();
+  await closeDb();
+
+  await new Promise<void>((resolve, reject) => {
+    const idb = globalThis.indexedDB;
+    if (!idb) {
+      resolve();
+      return;
+    }
+    const request = idb.deleteDatabase(DB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () =>
+      reject(
+        new StorageUnavailableError(
+          '이 기기의 데이터를 지우지 못했어요. 잠시 후 다시 시도해 주세요.',
+        ),
+      );
+    request.onblocked = () =>
+      reject(
+        new StorageUnavailableError(
+          '다른 탭에서 앱을 사용 중이에요. 다른 탭을 닫고 다시 시도해 주세요.',
+        ),
+      );
+  });
+
+  setState({
+    records: [],
+    labels: {},
+    settings: { ...DEFAULT_SETTINGS },
+    storageAvailable: true,
+    storageMessage: null,
+    storagePersisted: null,
+    storageUsage: null,
+    storageQuota: null,
+    lastSealed: null,
+    installAvailable: false,
+  });
+  void refreshStorageStatus(false);
 }
 
 export function isDecryptError(error: unknown): error is DecryptError {

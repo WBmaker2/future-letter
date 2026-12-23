@@ -15,3 +15,12 @@ export class DecryptError extends Error {
     this.name = 'DecryptError';
   }
 }
+
+export class GuardianRequiredError extends DecryptError {
+  constructor(
+    message = '이 편지는 보관자 키도 함께 있어야 열 수 있어요. 보관자에게 받은 키를 입력해 주세요.',
+  ) {
+    super(message);
+    this.name = 'GuardianRequiredError';
+  }
+}

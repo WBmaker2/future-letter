@@ -1,0 +1,18 @@
+{
+  "format": "future-letter",
+  "version": 1,
+  "id": "fl_00000000-0000-4000-8000-000000000101",
+  "createdAt": "2026-12-23T00:00:00.000Z",
+  "openAt": "2027-12-23T00:00:00.000Z",
+  "kdf": {
+    "name": "PBKDF2",
+    "hash": "SHA-256",
+    "iterations": 600000,
+    "salt": "AAECAwQFBgcICQoLDA0ODw=="
+  },
+  "cipher": {
+    "name": "AES-GCM",
+    "iv": "EBESExQVFhcYGRob"
+  },
+  "ciphertext": "V4J4z4Bccd792qbI0LjScZ628pDM7oX9KZff7jnwmjl8/ruJlE9lh3Yo8TFvLPSkbbjoGSFmUEKkSb9DgUcKNcj3xX2lHpf9Vln6zlcSd0De/HlzwoTerqaymP8zqap8H2gy31muFvkLXPT8CuMJKTfPzGuKTCXcPBTa9Fom9t+o6zGmlwj993az+VTMTRtBSbzQUVYF0K8m74LQjuJ6+ik="
+}

@@ -1,6 +1,7 @@
 import { navigate } from '../app/router';
 import {
   downloadCalendarInvite,
+  downloadKeySheet,
   downloadSealed,
 } from '../app/letter-service';
 import { getState } from '../app/store';
@@ -183,6 +184,84 @@ export function mountCompletion(root: HTMLElement): () => void {
     );
   }
 
+  const keySection =
+    last.recoveryCode || last.guardianCode
+      ? h(
+          'section',
+          {
+            class: 'key-panel paper-panel',
+            attrs: { 'aria-labelledby': 'key-panel-title' },
+          },
+          h(
+            'div',
+            { class: 'key-panel-head' },
+            h('div', null,
+              h('p', { class: 'eyebrow', text: '잠금 해제 준비' }),
+              h('h2', {
+                class: 'import-title',
+                id: 'key-panel-title',
+                text: '복구·보관자 키를 안전한 곳에 옮겨 적으세요',
+              }),
+              h('p', {
+                class: 'storage-line',
+                text: '이 화면을 벗어나면 다시 보여 주지 않아요. .fletter 파일과 따로 보관하고, 보관자 키는 믿을 수 있는 사람에게만 전달하세요.',
+              }),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn-secondary',
+                on: {
+                  click: () => {
+                    try {
+                      downloadKeySheet(
+                        last.sealed,
+                        last.recoveryCode,
+                        last.guardianCode,
+                      );
+                      showToast('복구·보관자 키 메모를 내려받았어요.', 'success');
+                    } catch {
+                      showToast('키 메모를 저장하지 못했어요.', 'error');
+                    }
+                  },
+                },
+              },
+              svgIcon('download', 17),
+              '키 메모 저장(.txt)',
+            ),
+          ),
+          h(
+            'div',
+            { class: 'key-grid' },
+            last.recoveryCode
+              ? h(
+                  'div',
+                  { class: 'key-card' },
+                  h('span', { class: 'key-label', text: '복구 코드' }),
+                  h('code', { class: 'key-code', text: last.recoveryCode }),
+                  h('p', {
+                    class: 'field-hint',
+                    text: '비밀번호를 잊었을 때 비밀번호 대신 사용해요.',
+                  }),
+                )
+              : null,
+            last.guardianCode
+              ? h(
+                  'div',
+                  { class: 'key-card' },
+                  h('span', { class: 'key-label', text: '보관자 키' }),
+                  h('code', { class: 'key-code', text: last.guardianCode }),
+                  h('p', {
+                    class: 'field-hint',
+                    text: '열람일에 보관자와 함께 사용해요. 열람일 전에는 건네지 않는 약속이 필요해요.',
+                  }),
+                )
+              : null,
+          ),
+        )
+      : null;
+
   const view = h(
     'section',
     { class: 'view completion-view' },
@@ -209,6 +288,7 @@ export function mountCompletion(root: HTMLElement): () => void {
       }),
     ),
     ...banners,
+    keySection,
     h(
       'div',
       { class: 'completion-layout' },

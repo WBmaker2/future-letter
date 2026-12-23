@@ -1,6 +1,13 @@
 import { base64ToBytes, bytesToBase64 } from './base64';
 import { CryptoUnavailableError, DecryptError } from './errors';
 import {
+  createLetterId,
+  deriveAesKey,
+  encoder,
+  getCrypto,
+  toArrayBuffer,
+} from './key-derivation';
+import {
   FORMAT,
   IV_BYTES,
   SALT_BYTES,
@@ -10,77 +17,18 @@ import {
 import { normalizePassword, validatePasswordValue } from '../domain/password';
 import { parseLetterPayload, PayloadValidationError } from '../domain/letter';
 import { LetterFileError, validateLetterFile } from '../domain/schema';
-import type { LetterPayload, SealedLetter } from '../domain/types';
+import type { LetterPayload, SealedLetter, SealedLetterV1 } from '../domain/types';
 
-const encoder = new TextEncoder();
+export { deriveAesKey } from './key-derivation';
+
 const decoder = new TextDecoder('utf-8', { fatal: true });
-
-function getCrypto(): Crypto {
-  const cryptoApi = globalThis.crypto;
-  if (
-    !cryptoApi ||
-    typeof cryptoApi.getRandomValues !== 'function' ||
-    !cryptoApi.subtle
-  ) {
-    throw new CryptoUnavailableError();
-  }
-  return cryptoApi;
-}
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength,
-  ) as ArrayBuffer;
-}
-
-function createLetterId(cryptoApi: Crypto): string {
-  if (typeof cryptoApi.randomUUID === 'function') {
-    return `fl_${cryptoApi.randomUUID()}`;
-  }
-  const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
-  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `fl_${hex}`;
-}
-
-/**
- * 비밀번호에서 AES-GCM 키를 유도한다. openLetter는 파일에 적힌 iterations를 그대로 쓴다.
- * 테스트에서 낮은 iterations fixture를 만들 때도 이 함수를 사용한다.
- */
-export async function deriveAesKey(
-  password: string,
-  salt: Uint8Array,
-  iterations: number,
-): Promise<CryptoKey> {
-  const cryptoApi = getCrypto();
-  const passwordBytes = encoder.encode(normalizePassword(password));
-  const baseKey = await cryptoApi.subtle.importKey(
-    'raw',
-    toArrayBuffer(passwordBytes),
-    { name: 'PBKDF2' },
-    false,
-    ['deriveKey'],
-  );
-  return cryptoApi.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: toArrayBuffer(salt),
-      iterations,
-      hash: 'SHA-256',
-    },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
-}
 
 export async function sealLetter(
   payload: LetterPayload,
   password: string,
   openAt: Date,
   now = new Date(),
-): Promise<SealedLetter> {
+): Promise<SealedLetterV1> {
   const passwordError = validatePasswordValue(password);
   if (passwordError) throw new Error(passwordError);
 
@@ -131,6 +79,7 @@ export async function sealLetter(
   };
 }
 
+/** v1 파일을 비밀번호로 연다. v2 파일은 openLetterV2/openLetterAuto를 사용한다. */
 export async function openLetter(
   sealedInput: SealedLetter,
   password: string,
@@ -142,6 +91,7 @@ export async function openLetter(
     if (error instanceof LetterFileError) throw new DecryptError();
     throw error;
   }
+  if (sealed.version !== VERSION) throw new DecryptError();
 
   const cryptoApi = getCrypto();
   let salt: Uint8Array;
@@ -157,7 +107,11 @@ export async function openLetter(
 
   let key: CryptoKey;
   try {
-    key = await deriveAesKey(password, salt, sealed.kdf.iterations);
+    key = await deriveAesKey(
+      normalizePassword(password),
+      salt,
+      sealed.kdf.iterations,
+    );
   } catch (error) {
     if (error instanceof CryptoUnavailableError) throw error;
     throw new DecryptError();
