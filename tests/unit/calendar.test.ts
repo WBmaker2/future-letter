@@ -7,7 +7,7 @@ import {
 
 const sealed = {
   id: 'fl_00000000-0000-4000-8000-000000082357',
-  openAt: new Date(2027, 11, 23, 9, 0, 0, 0).toISOString(),
+  openAt: '2027-12-23T00:00:00.000Z',
 };
 const now = new Date('2026-12-23T05:00:00.000Z');
 
@@ -46,7 +46,11 @@ describe('calendar ics', () => {
   });
 
   it('캘린더 파일명에 열람일과 봉인 번호를 넣는다', () => {
-    expect(getCalendarFileName(sealed)).toBe(
+    const localSealed = {
+      ...sealed,
+      openAt: new Date(2027, 11, 23, 9, 0, 0, 0).toISOString(),
+    };
+    expect(getCalendarFileName(localSealed)).toBe(
       'future-letter-open_2027-12-23_082357.ics',
     );
   });
