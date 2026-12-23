@@ -15,6 +15,7 @@
   - 마지막 우체통 백업 시각과 30일 초과 안내를 추가했습니다.
   - 단위·통합 테스트가 123개로 늘었고, ego lite 브라우저로 v2 봉인·복구 코드·보관자 키·사진 첨부·공용 기기·교사 도구·인쇄·오프라인을 점검했습니다.
   - `docs/plans/future-letter-v1.2-implementation-plan.md`, `README.md`, `docs/FORMAT.md`, `docs/TEACHER_GUIDE.md`를 갱신했습니다.
+  - GitHub Pages에 v1.2.0을 배포하고, 배포 URL에서 버전·업데이트 안내·오프라인·교실 포스터 QR을 확인했습니다.
 
 ## 2026-12-23
 
