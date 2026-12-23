@@ -205,8 +205,15 @@ type AppState = {
 
 ## 5. 완료 기준
 
-- [ ] `npm run check` 통과(타입 검사·단위/통합 테스트·프로덕션 빌드).
-- [ ] 기존 v1.0 기능(봉인·열람·중복·변조·오프라인) 회귀 없음.
-- [ ] `.fletter`와 IndexedDB `letters`에 평문이 없고, `labels`에는 암호문만 있다.
-- [ ] GitHub Pages 배포 성공, 배포 URL에서 새 기능과 오프라인 동작 확인.
-- [ ] `README.md`, `docs/UPDATELOG.md` 갱신.
+- [x] `npm run check` 통과(타입 검사·단위/통합 테스트 104개·프로덕션 빌드).
+- [x] 기존 v1.0 기능(봉인·열람·중복·변조·오프라인) 회귀 없음.
+- [x] `.fletter`와 IndexedDB `letters`에 평문이 없고, `labels`에는 암호문만 있다.
+- [x] GitHub Pages 배포 성공, 배포 URL에서 새 기능과 오프라인 동작 확인.
+- [x] `README.md`, `docs/UPDATELOG.md` 갱신.
+
+## 6. 구현 결과 (2026-12-23)
+
+- I-01~I-13을 모두 구현했습니다. 암호화 음성·사진(v2), Guardian key share, 다크 모드, 헤더 기반 CSP는 계획대로 다음 단계로 남겼습니다.
+- Vitest 테스트가 78개에서 104개로 늘었고, UTC·America/New_York·Asia/Seoul 시간대에서 모두 통과했습니다.
+- ego lite 브라우저로 로컬 프로덕션 빌드와 GitHub Pages 배포 URL에서 새 기능, 서비스 워커 업데이트, 오프라인 새로고침을 확인했습니다.
+- GitHub Actions에서 PR 검사(`ci.yml`)와 `main` 배포(`deploy.yml`)가 동작하며, v1.1 배포가 성공했습니다.
