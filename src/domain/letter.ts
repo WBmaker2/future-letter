@@ -1,0 +1,249 @@
+import {
+  DEFAULT_THEME,
+  MAX_BODY,
+  MAX_OPEN_YEARS,
+  MAX_RECIPIENT,
+  MAX_TITLE,
+  MIN_OPEN_OFFSET_MS,
+} from './constants';
+import type {
+  LetterPayload,
+  LetterRecord,
+  LetterStatus,
+  PayloadFieldErrors,
+  Theme,
+} from './types';
+import { isTheme } from './types';
+
+export class PayloadValidationError extends Error {
+  constructor(message = '편지 내용이 올바르지 않아요.') {
+    super(message);
+    this.name = 'PayloadValidationError';
+  }
+}
+
+export function normalizeNfc(value: string): string {
+  return value.normalize('NFC');
+}
+
+export function countChars(value: string): number {
+  return [...normalizeNfc(value)].length;
+}
+
+export function limitChars(
+  value: string,
+  max: number,
+): { value: string; truncated: boolean } {
+  const normalized = normalizeNfc(value);
+  const chars = [...normalized];
+  if (chars.length <= max) return { value: normalized, truncated: false };
+  return { value: chars.slice(0, max).join(''), truncated: true };
+}
+
+export function stripLineBreaks(value: string): string {
+  return normalizeNfc(value).replace(/[\r\n\t]+/g, ' ');
+}
+
+export function finalizeSingleLine(value: string): string {
+  return normalizeNfc(value)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[ \u00a0]{2,}/g, ' ')
+    .trim();
+}
+
+export function addYearsClamped(date: Date, years: number): Date {
+  const targetYear = date.getFullYear() + years;
+  const month = date.getMonth();
+  const lastDay = new Date(targetYear, month + 1, 0).getDate();
+  const result = new Date(
+    targetYear,
+    month,
+    1,
+    date.getHours(),
+    date.getMinutes(),
+    date.getSeconds(),
+    date.getMilliseconds(),
+  );
+  result.setDate(Math.min(date.getDate(), lastDay));
+  return result;
+}
+
+export function defaultOpenAt(now: Date): Date {
+  const base = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    9,
+    0,
+    0,
+    0,
+  );
+  return addYearsClamped(base, 1);
+}
+
+export function validateOpenAt(openAt: Date, now: Date): string | null {
+  if (Number.isNaN(openAt.getTime())) {
+    return '열람 날짜와 시각을 다시 골라 주세요.';
+  }
+
+  const minTime = now.getTime() + MIN_OPEN_OFFSET_MS;
+  const maxTime = addYearsClamped(now, MAX_OPEN_YEARS).getTime();
+
+  if (openAt.getTime() < minTime) {
+    return '열람일은 지금부터 1분 뒤 이후로 정해 주세요.';
+  }
+  if (openAt.getTime() > maxTime) {
+    return `열람일은 지금부터 ${MAX_OPEN_YEARS}년 안으로 정해 주세요.`;
+  }
+  return null;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+export function toDatetimeLocalValue(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(
+    date.getHours(),
+  )}:${pad2(date.getMinutes())}`;
+}
+
+export function fromDatetimeLocalValue(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hours = Number(match[4]);
+  const minutes = Number(match[5]);
+  const seconds = match[6] ? Number(match[6]) : 0;
+
+  const date = new Date(year, month - 1, day, hours, minutes, seconds, 0);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hours ||
+    date.getMinutes() !== minutes ||
+    date.getSeconds() !== seconds
+  ) {
+    return null;
+  }
+  return date;
+}
+
+export function calendarDaysUntil(openAt: Date, now: Date): number {
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const openUtc = Date.UTC(openAt.getFullYear(), openAt.getMonth(), openAt.getDate());
+  return Math.round((openUtc - todayUtc) / 86_400_000);
+}
+
+export function formatDday(openAt: Date, now: Date): string {
+  if (Number.isNaN(openAt.getTime())) return '날짜 확인 필요';
+  const days = calendarDaysUntil(openAt, now);
+  return days <= 0 ? '오늘 열 수 있어요' : `D-${days}`;
+}
+
+export function getLetterStatus(
+  record: Pick<LetterRecord, 'openAt' | 'openedAt'>,
+  now: Date,
+): LetterStatus {
+  const openTime = Date.parse(record.openAt);
+  if (!Number.isFinite(openTime) || now.getTime() < openTime) return 'sealed';
+  if (record.openedAt !== undefined) return 'opened';
+  return 'available';
+}
+
+export function validatePayloadForSeal(payload: LetterPayload): PayloadFieldErrors {
+  const errors: PayloadFieldErrors = {};
+  const recipient = finalizeSingleLine(payload.recipient);
+  const title = finalizeSingleLine(payload.title);
+  const body = normalizeNfc(payload.body);
+
+  if (!recipient) {
+    errors.recipient = '받는 사람을 적어 주세요.';
+  } else if (countChars(recipient) > MAX_RECIPIENT) {
+    errors.recipient = `받는 사람은 ${MAX_RECIPIENT}자 이하로 적어 주세요.`;
+  }
+
+  if (countChars(title) > MAX_TITLE) {
+    errors.title = `제목은 ${MAX_TITLE}자 이하로 적어 주세요.`;
+  }
+
+  if (!body.trim()) {
+    errors.body = '편지 내용을 적어 주세요.';
+  } else if (countChars(body) > MAX_BODY) {
+    errors.body = `편지 내용은 ${MAX_BODY.toLocaleString('ko-KR')}자 이하로 적어 주세요.`;
+  }
+
+  if (!isTheme(payload.theme)) {
+    errors.theme = '편지지 테마를 다시 골라 주세요.';
+  }
+
+  return errors;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function parseLetterPayload(raw: unknown): LetterPayload {
+  if (!isPlainObject(raw)) throw new PayloadValidationError();
+  if (
+    typeof raw.recipient !== 'string' ||
+    typeof raw.title !== 'string' ||
+    typeof raw.body !== 'string' ||
+    !isTheme(raw.theme)
+  ) {
+    throw new PayloadValidationError();
+  }
+
+  const payload: LetterPayload = {
+    recipient: finalizeSingleLine(raw.recipient),
+    title: finalizeSingleLine(raw.title),
+    body: normalizeNfc(raw.body),
+    theme: raw.theme,
+  };
+
+  const errors = validatePayloadForSeal(payload);
+  const firstError = Object.values(errors)[0];
+  if (firstError) throw new PayloadValidationError(firstError);
+  return payload;
+}
+
+export function defaultPayload(theme: Theme = DEFAULT_THEME): LetterPayload {
+  return { recipient: '', title: '', body: '', theme };
+}
+
+export function formatKoreanDateTime(date: Date): string {
+  return new Intl.DateTimeFormat('ko-KR', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+export function formatDateDot(date: Date): string {
+  return `${date.getFullYear()}.${pad2(date.getMonth() + 1)}.${pad2(date.getDate())}`;
+}
+
+export function formatDateTimeDot(date: Date): string {
+  return `${formatDateDot(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export function formatTime(date: Date): string {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export function formatShortId(id: string): string {
+  return id.length > 12 ? `${id.slice(0, 10)}…` : id;
+}
+
+export function formatShortStorageKey(storageKey: string): string {
+  return storageKey.length > 12 ? `${storageKey.slice(0, 10)}…` : storageKey;
+}

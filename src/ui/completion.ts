@@ -1,0 +1,241 @@
+import { navigate } from '../app/router';
+import { downloadSealed } from '../app/letter-service';
+import { getState } from '../app/store';
+import { MESSAGES } from '../data/messages';
+import { formatDday, formatKoreanDateTime } from '../domain/letter';
+import {
+  buildCertificate,
+  printCertificate,
+  type CertificateOptions,
+} from './certificate';
+import { h, clearNode } from './dom';
+import { svgIcon } from './icons';
+import { showToast } from './toast';
+
+export function mountCompletion(root: HTMLElement): () => void {
+  const last = getState().lastSealed;
+  if (!last) {
+    queueMicrotask(() => {
+      showToast('봉인 완료 정보를 찾을 수 없어요. 우체통에서 확인해 주세요.', 'info');
+      navigate('#/mailbox', { replace: true });
+    });
+    return () => {};
+  }
+
+  const openAt = new Date(last.sealed.openAt);
+  const options: CertificateOptions = {
+    showRecipient: true,
+    showTitle: true,
+  };
+
+  const certPreview = h('div', { class: 'cert-preview' });
+  const renderPreview = (): void => {
+    clearNode(certPreview);
+    certPreview.append(
+      buildCertificate(last.sealed, last.payload, options),
+    );
+  };
+  renderPreview();
+
+  const recipientToggle = h('input', {
+    type: 'checkbox',
+    id: 'completion-show-recipient',
+    checked: options.showRecipient,
+    on: {
+      change: (event) => {
+        options.showRecipient = (event.target as HTMLInputElement).checked;
+        renderPreview();
+      },
+    },
+  });
+  const titleToggle = h('input', {
+    type: 'checkbox',
+    id: 'completion-show-title',
+    checked: options.showTitle,
+    on: {
+      change: (event) => {
+        options.showTitle = (event.target as HTMLInputElement).checked;
+        renderPreview();
+      },
+    },
+  });
+
+  const downloadButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-primary btn-large',
+      on: {
+        click: () => {
+          downloadSealed(last.sealed);
+          showToast(MESSAGES.downloadAgain, 'success');
+        },
+      },
+    },
+    svgIcon('download', 19),
+    '.fletter 다시 내려받기',
+  );
+
+  const printButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-secondary btn-large',
+      on: {
+        click: () => {
+          printCertificate(last.sealed, last.payload, options);
+        },
+      },
+    },
+    svgIcon('print', 18),
+    '인증서 인쇄',
+  );
+
+  const banners: HTMLElement[] = [];
+  if (last.storageWarning) {
+    banners.push(
+      h(
+        'div',
+        { class: 'notice-banner notice-banner--warning', attrs: { role: 'status' } },
+        svgIcon('alert', 20),
+        h(
+          'div',
+          { class: 'banner-copy' },
+          h('strong', { text: '파일을 꼭 보관해 주세요' }),
+          h('p', { text: last.storageWarning }),
+        ),
+      ),
+    );
+  } else if (!last.keepLocal) {
+    banners.push(
+      h(
+        'div',
+        { class: 'notice-banner notice-banner--info' },
+        svgIcon('info', 20),
+        h(
+          'div',
+          { class: 'banner-copy' },
+          h('strong', { text: '파일로만 보관했어요' }),
+          h('p', { text: MESSAGES.keepLocalOff }),
+        ),
+      ),
+    );
+  } else if (last.stored) {
+    banners.push(
+      h(
+        'div',
+        { class: 'notice-banner notice-banner--success' },
+        svgIcon('check', 20),
+        h(
+          'div',
+          { class: 'banner-copy' },
+          h('strong', { text: '이 기기 우체통에 보관했어요' }),
+          h('p', { text: '파일도 함께 보관하면 브라우저 저장소가 지워져도 편지를 다시 열 수 있어요.' }),
+        ),
+      ),
+    );
+  }
+
+  const view = h(
+    'section',
+    { class: 'view completion-view' },
+    h(
+      'div',
+      { class: 'completion-hero' },
+      h(
+        'div',
+        { class: 'completion-seal', attrs: { 'aria-hidden': 'true' } },
+        svgIcon('lock', 30),
+        h('span', { text: 'SEALED' }),
+      ),
+      h('p', { class: 'eyebrow', text: '봉인 완료' }),
+      h('h1', { class: 'view-title', text: '편지가 봉인되었어요.' }),
+      h(
+        'p',
+        { class: 'completion-date' },
+        svgIcon('calendar', 18),
+        `${formatKoreanDateTime(openAt)}에 열 수 있어요.`,
+      ),
+      h('p', {
+        class: 'completion-dday',
+        text: `잠금 해제까지 ${formatDday(openAt, new Date())}`,
+      }),
+    ),
+    ...banners,
+    h(
+      'div',
+      { class: 'completion-layout' },
+      h(
+        'section',
+        { class: 'completion-cert', attrs: { 'aria-labelledby': 'cert-section-title' } },
+        h(
+          'div',
+          { class: 'section-head' },
+          h(
+            'div',
+            null,
+            h('p', { class: 'eyebrow', text: '봉인 인증서' }),
+            h('h2', {
+              class: 'section-title',
+              id: 'cert-section-title',
+              text: '책상 앞에 붙여 둘 카드',
+            }),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'cert-options' },
+          h(
+            'label',
+            { class: 'checkbox-row', attrs: { for: 'completion-show-recipient' } },
+            recipientToggle,
+            h('span', { text: '받는 사람 표시' }),
+          ),
+          h(
+            'label',
+            { class: 'checkbox-row', attrs: { for: 'completion-show-title' } },
+            titleToggle,
+            h('span', { text: '제목 표시' }),
+          ),
+        ),
+        certPreview,
+        h(
+          'p',
+          { class: 'side-note' },
+          '인증서에는 편지 본문이 들어가지 않아요. 인쇄 대화상자에서 PDF로 저장할 수도 있어요.',
+        ),
+      ),
+      h(
+        'aside',
+        { class: 'completion-actions', attrs: { 'aria-label': '다음 할 일' } },
+        h('h2', { class: 'completion-actions-title', text: '이제 파일을 보관하세요' }),
+        h(
+          'div',
+          { class: 'seal-notice' },
+          svgIcon('shield', 19),
+          h(
+            'div',
+            null,
+            h('p', { text: MESSAGES.recoveryNotice }),
+            h('p', {
+              text: '자동 다운로드가 안 됐다면 아래 버튼으로 다시 내려받아 주세요.',
+            }),
+          ),
+        ),
+        h('div', { class: 'completion-button-stack' }, downloadButton, printButton),
+        h(
+          'a',
+          { class: 'btn btn-secondary btn-large', href: '#/mailbox' },
+          svgIcon('mail', 18),
+          '우체통으로',
+        ),
+      ),
+    ),
+  );
+
+  root.append(view);
+
+  return () => {
+    clearNode(certPreview);
+  };
+}
